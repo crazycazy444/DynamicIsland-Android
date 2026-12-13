@@ -42,7 +42,7 @@ class Pal(val dark: Boolean) {
 class ThemeTile(
     ctx: Context, private val pal: Pal, private val name: String,
     private val bg1: Int, private val bg2: Int, private val accent: Int, private val textColor: Int,
-    var selected: Boolean, private val custom: Boolean
+    var isSelected: Boolean, private val custom: Boolean
 ) : View(ctx) {
     private val d = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -82,14 +82,14 @@ class ThemeTile(
             c.drawRoundRect(r, 1.5f * d, 1.5f * d, p)
         }
         // name
-        p.color = if (selected) pal.accent else pal.sub
+        p.color = if (isSelected) pal.accent else pal.sub
         p.textAlign = Paint.Align.CENTER
         p.textSize = 11f * d
-        p.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        p.typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         c.drawText(name, w / 2f, h - 5f * d, p)
         p.textAlign = Paint.Align.LEFT
         // selection ring
-        if (selected) {
+        if (isSelected) {
             p.style = Paint.Style.STROKE
             p.strokeWidth = 2.5f * d
             p.color = pal.accent
