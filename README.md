@@ -1,49 +1,60 @@
 # Dynamic Island for Android (Galaxy A16)
 
-A small, dependency-free Kotlin app that draws an iPhone-style pill at the top of the screen.
+A dependency-free Kotlin app that draws an iPhone-style Dynamic Island, or a camera-style notch, at the top of the screen. Everything is configured from the app, with a live preview.
 
-## What it does
+## Features
 
-| Feature | How it works |
-|---|---|
-| Music / video | Reads the active media session. Shows art, title, artist, equalizer bars. Tap to expand: prev / play-pause / next and a progress bar. Tap the header to open the player. |
-| Calls | Picks up the call notification from your phone app and shows its Answer / Decline buttons. |
-| Notifications | Shows new, non-silent notifications for a few seconds. Tap to expand, tap again to open the app. Ongoing and silent ones are ignored. |
-| Timer | Built-in countdown (1, 5, 10 min). Expand for Cancel / +1 min. Vibrates when finished. |
-| Charging | Shows "Charging 45%" when you plug in, and a low-battery warning. |
+**Two shapes**
+- **Island**: a floating pill.
+- **Notch**: attached to the top edge with curved ears. Switching resets sizes to that shape's defaults.
 
-Gestures: tap = expand, tap header = open source app, swipe up = collapse / dismiss, long-press = dismiss.
+**Always visible**: an idle pill that stays on screen even when nothing is happening. It can be empty, or show the clock, battery or date. Tap it for quick actions: flashlight, 5 minute timer, settings.
 
-## Why it is light on RAM
+**Content**
+- Music/video: art, title, artist, equalizer, prev / play-pause / next, progress bar.
+- Calls and alarms: Answer / Decline, Snooze / Dismiss from the notification's own buttons.
+- Notifications: grouped per app with a counter, short queue for the rest, quick Reply from the island, action buttons.
+- Timer (presets and custom), stopwatch, charging and low-battery alerts.
+- Live activities: navigation, stopwatch, workout, location sharing notifications stay on screen while active.
 
-- No libraries (no AndroidX, no Compose). The island is one custom View that draws with Canvas.
-- The overlay window only exists while there is something to show, then it is removed.
-- Nothing polls. Everything is driven by system callbacks. Redraws only happen while animating, while the equalizer is visible, or while a progress bar is expanded.
-- Release builds are shrunk with R8.
+**Customise (Style tab)**
+- 8 themes (Classic, Graphite, Midnight, Aurora, Sunset, Forest, Berry, Light) plus a custom theme with background, gradient and accent colour pickers.
+- Idle size, active size, expanded width and height, collapsed roundness, expanded corner radius, notch ear size.
+- Distance from top, horizontal offset, opacity, border, text size.
+- Animation speed (slow / normal / fast) and style (bouncy / smooth).
 
-I have not measured the exact RAM figure on a real A16. Check it yourself under Settings > Battery > App usage, or Developer options > Running services.
+**Behavior tab**
+- Idle pill on/off and what it shows.
+- Turn each content type on or off.
+- How long notifications stay, respect Do Not Disturb, hide message content.
+- Tap action (expand or open app), long-press action (dismiss or open settings), auto-collapse time, haptics, hide in landscape.
 
-## Build it
+**Apps tab**: allow or block notifications per app, with search.
 
-1. Install Android Studio and open this folder (`DynamicIsland`). Let it sync. It downloads Gradle and the Android SDK 34 itself.
-2. Turn on USB debugging on the phone (Settings > About phone > Software information > tap Build number 7 times, then Developer options > USB debugging).
-3. Plug the phone in and press Run, or build an installable APK with Build > Build APK(s) (use the `release` variant for the smallest one). The release build is signed with the debug key, so it installs directly.
+## Gestures
 
-## Set it up on the phone
+Tap expands. Tap the header to open the source app. Swipe up collapses, or dismisses. Long-press does what you chose in Behavior.
 
-Open the app and do the three steps in order. The status lines at the top show a tick when each is done.
+## Build
 
-1. **Display over other apps**: allow it.
-2. **Notification access**: switch on "Dynamic Island". If it is greyed out ("Restricted setting"): App info > three dots top right > Allow restricted settings, then try again.
-3. **Battery**: App info > Battery > Unrestricted. Also turn off Settings > Battery > Background usage limits > "Put unused apps to sleep" for this app, otherwise One UI may stop it.
+1. Open the `DynamicIsland` folder in Android Studio and let it sync.
+2. Enable USB debugging on the phone and press Run. Or Build > Build APK(s) with the `release` variant (signed with the debug key so it installs directly).
 
-Then press **Show test island**. Use the slider to move the pill up or down so it lines up with your front camera.
+## First-time setup on the phone
+
+The Home tab shows a tick for each step.
+
+1. Allow display over other apps.
+2. Allow notification access. If it is greyed out: App info > three dots > Allow restricted settings.
+3. App info > Battery > Unrestricted, and turn off "Put unused apps to sleep" for this app.
+
+Also turn off Samsung's pop-up (heads-up) notifications in Settings > Notifications, otherwise they sit on top of the island.
 
 ## Known limits
 
-- It cannot appear on the lock screen or over some full-screen apps. Android does not allow third-party overlays there.
-- It is an overlay, not a real hardware island, so the pill sits on top of the status bar. Samsung's own status icons may peek out on either side.
-- Call buttons only exist if the Samsung Phone app puts Answer / Decline actions in its notification. If your call shows without buttons, tap the island to open the call screen instead.
-- Notification quick-reply is not supported (needs extra handling for inline replies).
-- If the phone is deep asleep when a timer ends, the "Time's up" alert can arrive a moment late, once the phone wakes.
-- Written against Android SDK 34 and not compiled or run on a device by me, so expect to fix a small compile error or two on first build.
+- Android doesn't let third-party overlays draw on the lock screen.
+- It is an overlay, so Samsung status icons may peek out on either side of it. Use Horizontal offset and size sliders to fit your camera.
+- Call and alarm buttons only appear if the app puts them in its notification. If not, tap the island to open the app.
+- Inline reply uses a small dialog, because an overlay can't show the keyboard.
+- The "Time's up" alert can arrive a moment late if the phone is in deep sleep.
+- Written against Android SDK 34 and not compiled on a real device by me, so expect to fix a compile error or small bug on the first build.

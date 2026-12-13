@@ -7,15 +7,18 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
-import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -30,11 +33,10 @@ import android.view.WindowManager
 import kotlin.math.min
 
 /**
- * Brain of the island. It is a NotificationListenerService, so Android keeps it alive for us
- * and it costs nothing while nothing is happening. The overlay window only exists while there
- * is something to show, and is removed again afterwards.
+ * Brain of the island. It is a NotificationListenerService, so Android keeps it alive for us.
  *
- * Priority: call > notification/charging flash > timer > media.
+ * Priority: call/alarm > notification or alert > timer > live activity > media > idle pill.
+ * The overlay window exists only while something is shown (the idle pill counts when enabled).
  */
 class IslandService : NotificationListenerService() {
 
@@ -42,21 +44,25 @@ class IslandService : NotificationListenerService() {
         @Volatile
         var instance: IslandService? = null
 
-        const val PREFS = "cfg"
-        const val KEY_Y = "y"
-
-        private val SKIP_CATEGORIES = setOf(
+        private val SKIP = setOf(
             Notification.CATEGORY_PROGRESS,
             Notification.CATEGORY_SERVICE,
             Notification.CATEGORY_SYSTEM,
             Notification.CATEGORY_TRANSPORT,
             Notification.CATEGORY_STATUS
         )
+        private val LIVE_CATS = setOf(
+            Notification.CATEGORY_NAVIGATION,
+            Notification.CATEGORY_STOPWATCH,
+            Notification.CATEGORY_WORKOUT,
+            Notification.CATEGORY_LOCATION_SHARING
+        )
     }
 
     private val h = Handler(Looper.getMainLooper())
     private lateinit var wm: WindowManager
-    private val dens: Float get() = resources.displayMetrics.density
+    private lateinit var prefs: SharedPreferences
+    private lateinit var style: Style
 
     private var view: IslandView? = null
     private var attached = false
@@ -64,11 +70,19 @@ class IslandService : NotificationListenerService() {
 
     private var call: Item? = null
     private var flashItem: Item? = null
+    private val queue = ArrayDeque<Item>()
     private var timer: Item? = null
+    private val live = LinkedHashMap<String, Item>()
     private var media: Item? = null
+    private var idle: Item? = null
+    private var idleSig = ""
 
+    private var stopwatch = false
+    private var timerStart = 0L
     private var timerEnd = 0L
     private var timerTotal = 1L
+
+    private val sigs = HashMap<String, Int>()
 
     private var msm: MediaSessionManager? = null
     private var ctrl: MediaController? = null
@@ -76,19 +90,28 @@ class IslandService : NotificationListenerService() {
     private var artKey: String? = null
     private var artBmp: Bitmap? = null
     private var artIsFallback = false
-    private var receiversOn = false
+    private var rxOn = false
+    private var torchOn = false
+    private var torchCb: CameraManager.TorchCallback? = null
 
     // ---- lifecycle ----------------------------------------------------------------------
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        prefs = Prefs.get(this)
+        style = Style.from(prefs)
     }
 
     override fun onListenerConnected() {
         instance = this
+        style = Style.from(prefs)
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        registerRx()
+        registerTorch()
         startMedia()
-        registerPower()
+        refreshIdle(true)
+        render()
     }
 
     override fun onListenerDisconnected() {
@@ -100,20 +123,30 @@ class IslandService : NotificationListenerService() {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        h.post {
+            view?.style = style // re-measure for the new screen size
+            render()
+        }
+    }
+
     private fun teardown() {
         h.removeCallbacksAndMessages(null)
+        try {
+            prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        } catch (e: Exception) {
+        }
         ctrl?.unregisterCallback(mediaCb)
         ctrl = null
         try {
             msm?.removeOnActiveSessionsChangedListener(sessListener)
         } catch (e: Exception) {
         }
-        if (receiversOn) {
-            try {
-                unregisterReceiver(power)
-            } catch (e: Exception) {
-            }
-            receiversOn = false
+        unregisterRx()
+        try {
+            torchCb?.let { getSystemService(CameraManager::class.java).unregisterTorchCallback(it) }
+        } catch (e: Exception) {
         }
         val v = view
         if (v != null && attached) {
@@ -126,15 +159,44 @@ class IslandService : NotificationListenerService() {
         view = null
         call = null
         flashItem = null
+        queue.clear()
         timer = null
+        live.clear()
         media = null
+        idle = null
         if (instance === this) instance = null
     }
 
+    // ---- settings -----------------------------------------------------------------------
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        h.removeCallbacks(reload)
+        h.postDelayed(reload, 80)
+    }
+
+    private val reload = Runnable { applyStyle() }
+
+    private fun applyStyle() {
+        val old = style
+        style = Style.from(prefs)
+        view?.style = style
+        if (old.idleShow != style.idleShow || old.idleContent != style.idleContent) registerRx()
+        if (!style.fMedia) media = null
+        if (!style.fCalls) call = null
+        if (!style.fLive) live.clear()
+        refreshIdle(true)
+        applyPosition()
+        if (style.fMedia) updateMedia()
+        render()
+    }
+
+    private fun suppressed(): Boolean =
+        !style.enabled ||
+                (style.hideLandscape && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+
     // ---- window -------------------------------------------------------------------------
 
-    private fun offsetPx(): Int =
-        (getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_Y, 6) * dens).toInt()
+    private val dens: Float get() = resources.displayMetrics.density
 
     private fun params(w: Int, hh: Int): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -146,7 +208,8 @@ class IslandService : NotificationListenerService() {
             w, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = offsetPx()
+            y = (style.y * dens).toInt()
+            x = (style.x * dens).toInt()
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else {
@@ -155,21 +218,49 @@ class IslandService : NotificationListenerService() {
         }
     }
 
-    /** Called from the settings screen when the "distance from top" slider moves. */
-    fun applyOffset() {
+    private fun applyPosition() {
         val l = lp ?: return
         val v = view ?: return
         if (!attached) return
-        l.y = offsetPx()
+        l.y = (style.y * dens).toInt()
+        l.x = (style.x * dens).toInt()
         try {
             wm.updateViewLayout(v, l)
         } catch (e: Exception) {
         }
     }
 
-    private fun pick(): Item? = call ?: flashItem ?: timer ?: media
+    private fun pick(): Item? = call ?: flashItem ?: timer ?: live.values.firstOrNull() ?: media ?: idle
+
+    private fun createView(): IslandView {
+        val nv = IslandView(this)
+        nv.style = style
+        nv.sizeCb = { w, hh ->
+            val l = lp
+            if (attached && l != null) {
+                l.width = min(w, resources.displayMetrics.widthPixels)
+                l.height = hh
+                try {
+                    wm.updateViewLayout(nv, l)
+                } catch (e: Exception) {
+                }
+            }
+        }
+        nv.onToggle = { ex ->
+            nv.setExpanded(ex)
+            scheduleCollapse(ex)
+        }
+        nv.onDismiss = { dismissCurrent() }
+        nv.onLong = { if (style.longSettings) openSettings() else dismissCurrent() }
+        view = nv
+        return nv
+    }
 
     private fun render() {
+        if (suppressed()) {
+            hideIsland()
+            return
+        }
         val cur = pick()
         if (cur == null) {
             hideIsland()
@@ -177,26 +268,7 @@ class IslandService : NotificationListenerService() {
         }
         if (!Settings.canDrawOverlays(this)) return
 
-        val v = view ?: IslandView(this).also { nv ->
-            nv.sizeCb = { w, hh ->
-                val l = lp
-                if (attached && l != null) {
-                    l.width = min(w, resources.displayMetrics.widthPixels)
-                    l.height = hh
-                    try {
-                        wm.updateViewLayout(nv, l)
-                    } catch (e: Exception) {
-                    }
-                }
-            }
-            nv.onToggle = { ex ->
-                nv.setExpanded(ex)
-                scheduleCollapse(ex)
-            }
-            nv.onDismiss = { dismissCurrent() }
-            view = nv
-        }
-
+        val v = view ?: createView()
         v.bind(cur)
         if (!attached) {
             val l = params(v.widthPx, v.heightPx)
@@ -225,7 +297,7 @@ class IslandService : NotificationListenerService() {
             } catch (e: Exception) {
             }
             attached = false
-            if (pick() != null) render()
+            if (pick() != null && !suppressed()) render()
         }
     }
 
@@ -233,30 +305,71 @@ class IslandService : NotificationListenerService() {
 
     private fun scheduleCollapse(expanded: Boolean) {
         h.removeCallbacks(collapse)
-        if (expanded && pick()?.kind != Kind.CALL) h.postDelayed(collapse, 9000)
+        val k = pick()?.kind
+        if (expanded && k != Kind.CALL && k != Kind.ALARM) h.postDelayed(collapse, style.collapseSec * 1000L)
     }
 
     private fun dismissCurrent() {
         val cur = pick() ?: return
         when {
+            cur === idle -> return
             cur === call -> call = null
             cur === flashItem -> {
-                flashItem = null
                 h.removeCallbacks(clearFlash)
+                flashItem = queue.removeFirstOrNull()
+                if (flashItem != null) h.postDelayed(clearFlash, style.notifSec * 1000L)
             }
             cur === timer -> {
                 timer = null
                 h.removeCallbacks(tick)
             }
-            else -> {
+            cur === media -> {
                 dismissedTitle = media?.title
                 media = null
             }
+            else -> live.keys.firstOrNull()?.let { live.remove(it) }
         }
         render()
     }
 
-    // ---- short-lived items (notifications, charging, alerts) ----------------------------
+    fun openSettings() {
+        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(i)
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---- idle pill ----------------------------------------------------------------------
+
+    private fun refreshIdle(force: Boolean = false) {
+        if (!style.idleShow) {
+            if (idle != null) {
+                idle = null
+                idleSig = ""
+                render()
+            }
+            return
+        }
+        val it = Demo.idle(this, style, torchOn,
+            onTorch = { toggleTorch() },
+            onTimer = {
+                view?.setExpanded(false)
+                startTimer(5 * 60_000L)
+            },
+            onSettings = {
+                view?.setExpanded(false)
+                openSettings()
+            })
+        val sig = "${it.title}|${it.compact}|${it.subtitle}|$torchOn|${style.idleContent}"
+        if (!force && sig == idleSig && idle != null) return
+        idleSig = sig
+        val wasShown = pick() === idle
+        idle = it
+        if (wasShown || pick() === idle) render()
+    }
+
+    // ---- notifications and alerts -------------------------------------------------------
 
     private val clearFlash = object : Runnable {
         override fun run() {
@@ -264,32 +377,39 @@ class IslandService : NotificationListenerService() {
                 h.postDelayed(this, 2500)
                 return
             }
-            flashItem = null
+            flashItem = queue.removeFirstOrNull()
+            if (flashItem != null) h.postDelayed(this, style.notifSec * 1000L)
             render()
         }
     }
 
-    private fun flash(i: Item, ms: Long = 4500) {
+    private fun showFlash(i: Item, ms: Long) {
         flashItem = i
         h.removeCallbacks(clearFlash)
         h.postDelayed(clearFlash, ms)
         render()
     }
 
-    fun demo() {
-        flash(
-            Item(
-                Kind.NOTIF, "Dynamic Island", "Tap to expand · long-press or swipe up to dismiss",
-                compact = "Dynamic Island is working ✓",
-                buttons = listOf(Btn("Nice") {
-                    flashItem = null
-                    render()
-                })
-            ), 8000
-        )
+    /** A new notification: replaces the current one from the same app, otherwise waits its turn. */
+    private fun enqueueNotif(i: Item) {
+        val cur = flashItem
+        if (cur == null) {
+            showFlash(i, style.notifSec * 1000L)
+        } else if (cur.kind == Kind.NOTIF && i.pkg.isNotEmpty() && cur.pkg == i.pkg) {
+            i.badge = cur.badge + 1
+            showFlash(i, style.notifSec * 1000L)
+        } else {
+            queue.addLast(i)
+            while (queue.size > 4) queue.removeFirst()
+        }
     }
 
-    // ---- notifications and calls --------------------------------------------------------
+    /** Something urgent (charging, timer finished): jumps the queue. */
+    private fun alert(i: Item, ms: Long) {
+        val cur = flashItem
+        if (cur != null && cur.kind == Kind.NOTIF) queue.addFirst(cur)
+        showFlash(i, ms)
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
@@ -299,64 +419,116 @@ class IslandService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (call?.key == sbn.key) {
+        val k = sbn.key
+        sigs.remove(k)
+        queue.removeAll { it.key == k }
+        var changed = false
+        if (call?.key == k) {
             call = null
-            render()
-        } else if (flashItem?.key == sbn.key) {
-            flashItem = null
-            render()
+            changed = true
         }
+        if (live.remove(k) != null) changed = true
+        if (flashItem?.key == k) {
+            h.removeCallbacks(clearFlash)
+            flashItem = queue.removeFirstOrNull()
+            if (flashItem != null) h.postDelayed(clearFlash, style.notifSec * 1000L)
+            changed = true
+        }
+        if (changed) render()
     }
 
     private fun handle(sbn: StatusBarNotification) {
+        if (!style.enabled) return
         val n = sbn.notification ?: return
         if (sbn.packageName == packageName) return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val ex = n.extras
-        if (ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return // media is handled by the session
+        if (ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return // media has its own session
 
-        val isCall = n.category == Notification.CATEGORY_CALL
-        if (!isCall) {
-            if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
-            if (n.category != null && n.category in SKIP_CATEGORIES) return
-            // Skip silent notifications, the same ones that don't make a sound or pop up.
+        val cat = n.category
+        val isCall = cat == Notification.CATEGORY_CALL
+        val isAlarm = cat == Notification.CATEGORY_ALARM
+        val persistent = isCall || isAlarm
+        val ongoing = n.flags and Notification.FLAG_ONGOING_EVENT != 0
+        val isLive = !persistent && ongoing && cat != null && cat in LIVE_CATS
+
+        if (persistent && !style.fCalls) return
+        if (isLive && !style.fLive) return
+        if (!persistent && !isLive) {
+            if (!style.fNotif) return
+            if (ongoing) return
+            if (cat != null && cat in SKIP) return
+            if (sbn.packageName in style.blocked) return
+            // Do Not Disturb: 1 = everything allowed, higher = some filtering is on.
+            if (style.dnd && currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL) return
             val rm = NotificationListenerService.Ranking()
             if (currentRanking.getRanking(sbn.key, rm) && rm.importance < NotificationManager.IMPORTANCE_DEFAULT) return
         }
 
-        val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
+        var title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        var text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         if (title.isBlank() && text.isBlank()) return
 
-        val app = appLabel(sbn.packageName)
-        val actions = (n.actions ?: emptyArray())
-            .filter { it.remoteInputs.isNullOrEmpty() && it.actionIntent != null }
-            .take(2)
-        val buttons = actions.map { a ->
-            val label = a.title.toString()
-            Btn(label = label, color = if (isCall) callColor(label) else 0xFF2C2C2E.toInt()) {
-                try {
-                    a.actionIntent.send()
-                } catch (e: Exception) {
-                }
-            }
+        if (!persistent && !isLive) {
+            val sig = (title + "\u0000" + text).hashCode()
+            if (sigs[sbn.key] == sig) return // same text re-posted (progress updates etc.)
+            if (sigs.size > 80) sigs.clear()
+            sigs[sbn.key] = sig
         }
+
+        val app = appLabel(sbn.packageName)
+        val hide = style.hideContent && !persistent && !isLive
+        if (hide) {
+            title = app
+            text = "New notification"
+        }
+
+        val actions = (n.actions ?: emptyArray()).filter { it.actionIntent != null }
+        val replyAction = if (hide || persistent || isLive) null
+        else actions.firstOrNull { !it.remoteInputs.isNullOrEmpty() }
+        val plain: List<Notification.Action> =
+            if (hide) emptyList() else actions.filter { it.remoteInputs.isNullOrEmpty() }
+
+        val buttons = ArrayList<Btn>()
+        if (replyAction != null) {
+            val who = title.ifBlank { app }
+            buttons.add(Btn("Reply") { openReply(replyAction, who) })
+        }
+        for (a in plain.take(if (replyAction != null) 1 else 2)) {
+            val label = a.title.toString()
+            buttons.add(
+                Btn(label = label, color = if (persistent) actionColor(label) else 0) {
+                    try {
+                        a.actionIntent.send()
+                    } catch (e: Exception) {
+                    }
+                }
+            )
+        }
+
         val compact = when {
             title.isBlank() -> text
             text.isBlank() -> title
             else -> "$title · $text"
         }
-        val newCall = isCall && call?.key != sbn.key
+        val newPersistent = persistent && call?.key != sbn.key
+        val kind = when {
+            isCall -> Kind.CALL
+            isAlarm -> Kind.ALARM
+            isLive -> Kind.LIVE
+            else -> Kind.NOTIF
+        }
         val item = Item(
-            kind = if (isCall) Kind.CALL else Kind.NOTIF,
+            kind = kind,
             title = title.ifBlank { app },
             subtitle = text.ifBlank { app },
             key = sbn.key,
+            pkg = sbn.packageName,
             compact = compact,
-            icon = iconFor(n, sbn.packageName),
+            icon = iconFor(n, sbn.packageName, !hide),
             buttons = buttons,
-            autoExpand = newCall && buttons.isNotEmpty(),
+            autoExpand = newPersistent && buttons.isNotEmpty(),
             onOpen = {
                 try {
                     n.contentIntent?.send()
@@ -364,20 +536,36 @@ class IslandService : NotificationListenerService() {
                 }
             }
         )
-        if (isCall) {
-            call = item
-            render()
-        } else {
-            flash(item)
+        when {
+            persistent -> {
+                call = item
+                render()
+            }
+            isLive -> {
+                live[sbn.key] = item
+                render()
+            }
+            else -> enqueueNotif(item)
         }
     }
 
-    private fun callColor(label: String): Int {
+    private fun openReply(a: Notification.Action, who: String) {
+        val i = Intent(this, ReplyActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(ReplyActivity.EXTRA_ACTION, a)
+            .putExtra(ReplyActivity.EXTRA_WHO, who)
+        try {
+            startActivity(i)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun actionColor(label: String): Int {
         val l = label.lowercase()
         return when {
-            listOf("decline", "reject", "hang", "end", "dismiss").any { l.contains(it) } -> 0xFFFF453A.toInt()
+            listOf("decline", "reject", "hang", "end", "dismiss", "stop").any { l.contains(it) } -> 0xFFFF453A.toInt()
             listOf("answer", "accept").any { l.contains(it) } -> 0xFF30D158.toInt()
-            else -> 0xFF2C2C2E.toInt()
+            else -> 0
         }
     }
 
@@ -387,8 +575,9 @@ class IslandService : NotificationListenerService() {
         pkg
     }
 
-    private fun iconFor(n: Notification, pkg: String): Bitmap? = try {
-        val dr: Drawable? = n.getLargeIcon()?.loadDrawable(this) ?: packageManager.getApplicationIcon(pkg)
+    private fun iconFor(n: Notification, pkg: String, useLarge: Boolean): Bitmap? = try {
+        val big: Drawable? = if (useLarge) n.getLargeIcon()?.loadDrawable(this) else null
+        val dr: Drawable? = big ?: packageManager.getApplicationIcon(pkg)
         dr?.let { toBmp(it, 128) }
     } catch (e: Exception) {
         null
@@ -407,6 +596,30 @@ class IslandService : NotificationListenerService() {
         try {
             startActivity(i)
         } catch (e: Exception) {
+        }
+    }
+
+    // ---- demos (used by the "test" buttons in the app) ----------------------------------
+
+    fun demo(kind: Int) {
+        when (kind) {
+            0 -> enqueueNotif(Demo.notif())
+            1 -> {
+                call = Demo.call {
+                    call = null
+                    render()
+                }.also { it.autoExpand = true }
+                render()
+                h.postDelayed({
+                    if (call?.key == "demo-call") {
+                        call = null
+                        render()
+                    }
+                }, 20_000)
+            }
+            2 -> alert(Demo.media(), 8000)
+            3 -> alert(Demo.charge(Demo.batteryLevel(this)), 5000)
+            4 -> startTimer(5 * 60_000L)
         }
     }
 
@@ -468,7 +681,7 @@ class IslandService : NotificationListenerService() {
         val md = c?.metadata
         val st = c?.playbackState
         val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
-        if (c == null || md == null || st == null || title.isNullOrBlank()) {
+        if (!style.fMedia || c == null || md == null || st == null || title.isNullOrBlank()) {
             media = null
             render()
             return
@@ -509,6 +722,7 @@ class IslandService : NotificationListenerService() {
             kind = Kind.MEDIA,
             title = title,
             subtitle = artist,
+            pkg = c.packageName,
             compact = if (artist.isBlank()) title else "$title · $artist",
             icon = artBmp,
             playing = playing,
@@ -524,58 +738,94 @@ class IslandService : NotificationListenerService() {
         render()
     }
 
-    // ---- charging -----------------------------------------------------------------------
+    // ---- receivers: charging + idle refresh ---------------------------------------------
 
-    private val power = object : BroadcastReceiver() {
+    private val rx = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val l = batteryLevel()
             when (intent.action) {
-                Intent.ACTION_POWER_CONNECTED -> flash(
-                    Item(Kind.CHARGE, "Charging", "$l%", compact = "Charging · $l%", progress = l / 100f)
-                )
-                Intent.ACTION_BATTERY_LOW -> flash(
-                    Item(Kind.CHARGE, "Low battery", "$l% remaining", compact = "Low battery · $l%", progress = l / 100f),
-                    6000
-                )
+                Intent.ACTION_POWER_CONNECTED -> if (style.fCharge) {
+                    alert(Demo.charge(Demo.batteryLevel(this@IslandService)), 4500)
+                }
+                Intent.ACTION_BATTERY_LOW -> if (style.fCharge) {
+                    val l = Demo.batteryLevel(this@IslandService)
+                    alert(
+                        Item(Kind.CHARGE, "Low battery", "$l% remaining", compact = "Low battery · $l%", progress = l / 100f),
+                        6000
+                    )
+                }
+                else -> refreshIdle() // time tick, battery level, timezone
             }
         }
     }
 
-    private fun registerPower() {
-        if (receiversOn) return
+    private fun registerRx() {
+        unregisterRx()
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_BATTERY_LOW)
+            if (style.idleShow) {
+                addAction(Intent.ACTION_TIME_TICK)
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
         }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(power, f, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(power, f)
-        receiversOn = true
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(rx, f)
+        rxOn = true
     }
 
-    private fun batteryLevel(): Int {
-        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val l = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val s = b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        return if (l < 0 || s <= 0) 0 else l * 100 / s
+    private fun unregisterRx() {
+        if (!rxOn) return
+        try {
+            unregisterReceiver(rx)
+        } catch (e: Exception) {
+        }
+        rxOn = false
     }
 
-    // ---- timer --------------------------------------------------------------------------
+    // ---- torch --------------------------------------------------------------------------
+
+    private fun registerTorch() {
+        try {
+            val cm = getSystemService(CameraManager::class.java)
+            val cb = object : CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                    torchOn = enabled
+                    refreshIdle()
+                }
+            }
+            torchCb = cb
+            cm.registerTorchCallback(cb, h)
+        } catch (e: Exception) {
+        }
+    }
+
+    fun toggleTorch() {
+        try {
+            val cm = getSystemService(CameraManager::class.java)
+            val id = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return
+            cm.setTorchMode(id, !torchOn)
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---- timer and stopwatch ------------------------------------------------------------
 
     fun startTimer(ms: Long) {
+        stopwatch = false
         timerEnd = SystemClock.elapsedRealtime() + ms
         timerTotal = ms
         timer = Item(
             kind = Kind.TIMER,
-            title = fmt(ms),
+            title = fmt(ms, true),
             subtitle = "Timer",
-            compact = fmt(ms),
+            compact = fmt(ms, true),
             progress = 1f,
             buttons = listOf(
-                Btn("Cancel", color = 0xFFFF453A.toInt()) {
-                    timer = null
-                    h.removeCallbacks(tick)
-                    render()
-                },
+                Btn("Cancel", color = 0xFFFF453A.toInt()) { stopTimer() },
                 Btn("+1 min") {
                     timerEnd += 60_000
                     timerTotal += 60_000
@@ -587,26 +837,58 @@ class IslandService : NotificationListenerService() {
         render()
     }
 
+    fun startStopwatch() {
+        stopwatch = true
+        timerStart = SystemClock.elapsedRealtime()
+        timer = Item(
+            kind = Kind.TIMER,
+            title = "0:00",
+            subtitle = "Stopwatch",
+            compact = "0:00",
+            buttons = listOf(
+                Btn("Stop", color = 0xFFFF453A.toInt()) { stopTimer() },
+                Btn("Reset") { timerStart = SystemClock.elapsedRealtime() }
+            )
+        )
+        h.removeCallbacks(tick)
+        h.postDelayed(tick, 1000)
+        render()
+    }
+
+    private fun stopTimer() {
+        timer = null
+        h.removeCallbacks(tick)
+        render()
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             val t = timer ?: return
-            val left = timerEnd - SystemClock.elapsedRealtime()
-            if (left <= 0) {
-                timer = null
-                buzz()
-                flash(Item(Kind.TIMER, "Time's up", "Timer finished"), 8000)
-                return
+            val now = SystemClock.elapsedRealtime()
+            if (stopwatch) {
+                val s = fmt(now - timerStart, false)
+                t.title = s
+                t.compact = s
+            } else {
+                val left = timerEnd - now
+                if (left <= 0) {
+                    timer = null
+                    buzz()
+                    alert(Item(Kind.TIMER, "Time's up", "Timer finished"), 8000)
+                    return
+                }
+                val s = fmt(left, true)
+                t.title = s
+                t.compact = s
+                t.progress = left.toFloat() / timerTotal
             }
-            t.title = fmt(left)
-            t.compact = fmt(left)
-            t.progress = left.toFloat() / timerTotal
             view?.invalidate()
             h.postDelayed(this, 1000)
         }
     }
 
-    private fun fmt(ms: Long): String {
-        val s = (ms + 999) / 1000
+    private fun fmt(ms: Long, ceil: Boolean): String {
+        val s = if (ceil) (ms + 999) / 1000 else ms / 1000
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
         else "%d:%02d".format(s / 60, s % 60)
     }
