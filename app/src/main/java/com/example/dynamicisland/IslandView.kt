@@ -17,7 +17,6 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
-import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -25,6 +24,7 @@ import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -32,8 +32,13 @@ import kotlin.math.sin
 
 /**
  * The whole island is one custom View that draws itself with Canvas: no layouts, no child views.
- * It supports two shapes: a floating "island" pill and a "notch" that is attached to the top edge
- * of the screen with curved ears. Everything (size, colours, corners, speed) comes from [style].
+ *
+ * - Two shapes: a floating "island" pill, or a "notch" attached to the top edge with curved ears.
+ * - Split bubble: a second ongoing activity shows as a small circle next to the pill.
+ * - Fast touch: the window is a little bigger than the pill (invisible padding), presses react on
+ *   touch-down, and swipes fire as soon as the finger has moved far enough, not on release.
+ * - The window is resized once per animation (to the target size), not every frame, so animations
+ *   stay smooth and touches are never cut off while it grows.
  */
 class IslandView(ctx: Context) : View(ctx) {
 
@@ -48,23 +53,37 @@ class IslandView(ctx: Context) : View(ctx) {
         set(v) {
             field = v
             buildShader()
+            fitKey = ""
             if (item != null) animateTo(tw(), th(), 260L, DecelerateInterpolator(), null)
+            animateBubble()
+            notifySize()
             invalidate()
         }
 
     var item: Item? = null
         private set
+    var secondary: Item? = null
+        private set
     var expanded = false
         private set
 
+    /** Called with the size (in px) the overlay window should have. */
     var sizeCb: ((Int, Int) -> Unit)? = null
     var onToggle: ((Boolean) -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
     var onLong: (() -> Unit)? = null
+    var onSwap: (() -> Unit)? = null
+    var onSwipeDown: (() -> Unit)? = null
 
     private var curW = 0f
     private var curH = 0f
+    private var tgtW = -1f
+    private var tgtH = -1f
     private var anim: ValueAnimator? = null
+
+    private var bubT = 0f
+    private var bubTarget = 0f
+    private var bubAnim: ValueAnimator? = null
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -76,11 +95,37 @@ class IslandView(ctx: Context) : View(ctx) {
     private var shader: LinearGradient? = null
     private val sm = Matrix()
 
-    val widthPx: Int get() = ceil(curW).toInt().coerceAtLeast(1)
-    val heightPx: Int get() = ceil(curH).toInt().coerceAtLeast(1)
+    private var fitKey = ""
+    private var fitVal = 0f
 
     private val sp: Float get() = d * resources.configuration.fontScale * style.textPct / 100f
     private val flare: Float get() = if (style.notch) style.flare * d else 0f
+    private val bubGap: Float get() = 6f * d
+    private val padX: Float get() = 12f * d
+    private val padY: Float get() = 8f * d
+
+    private fun bubD(): Float = item?.let { compactH(it) } ?: 0f
+    private fun bubSpace(): Float = bubGap + bubD()
+    private fun totalW(): Float = curW + bubSpace() * bubT
+
+    /** Window size: big enough for where the island is going, plus the invisible touch padding. */
+    val winWidth: Int
+        get() {
+            val tw = if (tgtW >= 0f) tgtW else curW
+            val w = max(totalW(), tw + bubSpace() * bubTarget)
+            return ceil(w + 2f * padX).toInt().coerceAtLeast(1)
+        }
+    val winHeight: Int
+        get() {
+            val t = if (tgtH >= 0f) tgtH else curH
+            return ceil(max(curH, t) + padY).toInt().coerceAtLeast(1)
+        }
+
+    private fun notifySize() {
+        sizeCb?.invoke(winWidth, winHeight)
+    }
+
+    private fun ox(): Float = ((width - totalW()) / 2f).coerceAtLeast(0f)
 
     init {
         buildShader()
@@ -95,20 +140,37 @@ class IslandView(ctx: Context) : View(ctx) {
 
     // ---- sizing -------------------------------------------------------------------------
 
+    /** Width the collapsed content needs: icon + text + the little accessory on the right. */
+    private fun fitW(i: Item): Float {
+        val label = i.compact ?: i.title
+        val h = compactH(i)
+        val key = "$label|$h|${style.textPct}|${i.badge > 1}|${i.playing}"
+        if (key == fitKey) return fitVal
+        val s = min(26f * d, h - 8f * d).coerceAtLeast(8f * d)
+        val pad = max(4f * d, (h - s) / 2f)
+        tp.typeface = Typeface.DEFAULT_BOLD
+        tp.textSize = 13f * sp
+        val accessory = (i.kind == Kind.MEDIA && i.playing) || i.badge > 1
+        fitVal = pad + s + 8f * d + tp.measureText(label) + (if (accessory) 26f * d else 14f * d)
+        fitKey = key
+        return fitVal
+    }
+
     private fun compactW(i: Item): Float {
         val f = flare
-        val base = when (i.kind) {
-            Kind.IDLE -> style.idleW
-            Kind.CHARGE -> style.cW * 0.8f
-            else -> style.cW
+        var base = when (i.kind) {
+            Kind.IDLE -> style.idleW * d
+            Kind.CHARGE -> style.cW * 0.8f * d
+            else -> style.cW * d
         }
-        return min(base * d, screenW - 16f * d - 2f * f) + 2f * f
+        if (style.fit && i.kind != Kind.IDLE) base = min(base, max(fitW(i), style.idleW * d))
+        return min(base, screenW - 16f * d - 2f * f - 2f * padX) + 2f * f
     }
 
     private fun compactH(i: Item): Float = (if (i.kind == Kind.IDLE) style.idleH else style.cH) * d
 
     private fun expW(): Float =
-        max(200f * d, (screenW - 16f * d - 2f * flare) * style.eWPct / 100f) + 2f * flare
+        max(200f * d, (screenW - 16f * d - 2f * flare - 2f * padX) * style.eWPct / 100f) + 2f * flare
 
     private fun expH(i: Item): Float {
         var h = 80f
@@ -121,7 +183,7 @@ class IslandView(ctx: Context) : View(ctx) {
     private fun th(): Float = item?.let { if (expanded) expH(it) else compactH(it) } ?: 0f
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
-        setMeasuredDimension(resolveSize(widthPx, wSpec), resolveSize(heightPx, hSpec))
+        setMeasuredDimension(resolveSize(winWidth, wSpec), resolveSize(winHeight, hSpec))
     }
 
     // ---- state changes ------------------------------------------------------------------
@@ -136,15 +198,22 @@ class IslandView(ctx: Context) : View(ctx) {
     private fun interp(): TimeInterpolator =
         if (style.bouncy) OvershootInterpolator(0.9f) else PathInterpolator(0.2f, 0f, 0f, 1f)
 
-    fun bind(i: Item) {
+    fun bind(i: Item, second: Item? = null) {
         val first = item == null
         item = i
+        secondary = if (style.split && !style.notch) second else null
         if (first) {
             expanded = false
+            bubT = 0f
+            bubTarget = 0f
+            tgtW = -1f
+            tgtH = -1f
             curW = tw() * 0.5f
             curH = th() * 0.6f
         }
-        animateTo(tw(), th(), dur(380), interp(), null)
+        animateTo(tw(), th(), dur(320), interp(), null)
+        animateBubble()
+        notifySize()
         invalidate()
     }
 
@@ -152,18 +221,53 @@ class IslandView(ctx: Context) : View(ctx) {
         if (expanded == v || item == null) return
         expanded = v
         if (style.haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        animateTo(tw(), th(), dur(420), interp(), null)
+        animateTo(tw(), th(), dur(340), interp(), null)
+        animateBubble()
+        notifySize()
     }
 
     fun hide(end: () -> Unit) {
-        animateTo(curW * 0.55f, curH * 0.5f, dur(180), AccelerateInterpolator(), {
+        bubAnim?.cancel()
+        bubT = 0f
+        bubTarget = 0f
+        animateTo(curW * 0.55f, curH * 0.5f, dur(160), AccelerateInterpolator(), {
             item = null
+            secondary = null
             expanded = false
             end()
         })
     }
 
+    private fun animateBubble() {
+        val target = if (secondary != null && !expanded && !style.notch) 1f else 0f
+        if (bubTarget == target && (bubAnim?.isRunning == true || bubT == target)) return
+        bubTarget = target
+        bubAnim?.cancel()
+        bubAnim = ValueAnimator.ofFloat(bubT, target).apply {
+            duration = dur(300)
+            interpolator = if (target > 0f) OvershootInterpolator(0.8f) else DecelerateInterpolator()
+            addUpdateListener { va ->
+                bubT = va.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                var cancelled = false
+                override fun onAnimationCancel(a: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(a: Animator) {
+                    if (!cancelled) notifySize()
+                }
+            })
+            start()
+        }
+    }
+
     private fun animateTo(w1: Float, h1: Float, dur: Long, ip: TimeInterpolator, end: (() -> Unit)?) {
+        if (anim?.isRunning == true && tgtW == w1 && tgtH == h1) return
+        tgtW = w1
+        tgtH = h1
         anim?.cancel()
         val w0 = curW
         val h0 = curH
@@ -178,7 +282,6 @@ class IslandView(ctx: Context) : View(ctx) {
                 val t = va.animatedValue as Float
                 curW = w0 + (w1 - w0) * t
                 curH = h0 + (h1 - h0) * t
-                sizeCb?.invoke(widthPx, heightPx)
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -188,54 +291,133 @@ class IslandView(ctx: Context) : View(ctx) {
                 }
 
                 override fun onAnimationEnd(a: Animator) {
-                    if (!cancelled) end?.invoke()
+                    if (cancelled) return
+                    curW = w1
+                    curH = h1
+                    notifySize() // now it is safe to shrink the window
+                    end?.invoke()
                 }
             })
             start()
         }
     }
 
-    // ---- touch --------------------------------------------------------------------------
+    // ---- touch: reacts on touch-down, swipes fire as soon as the finger has moved enough -------
 
-    private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
+    private var downX = 0f
+    private var downY = 0f
+    private var pressed = false
+    private var consumed = false
 
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            val i = item ?: return true
-            if (!expanded) {
-                if (style.tapOpens && i.onOpen != null) i.onOpen.invoke() else onToggle?.invoke(true)
-            } else {
-                val x = e.x - flare
-                val hit = hits.firstOrNull { it.first.contains(x, e.y) }
-                if (hit != null) {
-                    hit.second.onClick()
-                } else {
-                    i.onOpen?.invoke()
-                    onToggle?.invoke(false)
-                }
-            }
-            return true
-        }
-
-        override fun onLongPress(e: MotionEvent) {
+    private val longRun = Runnable {
+        if (pressed && !consumed) {
+            consumed = true
+            setPress(false)
+            if (style.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onLong?.invoke()
         }
+    }
 
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (vy < -800f) {
-                if (expanded) onToggle?.invoke(false) else onDismiss?.invoke()
-                return true
-            }
-            return false
-        }
-    })
+    private fun setPress(on: Boolean) {
+        pivotX = width / 2f
+        pivotY = 0f
+        animate().cancel()
+        animate()
+            .scaleX(if (on) 0.96f else 1f)
+            .scaleY(if (on) 0.96f else 1f)
+            .setDuration(if (on) 60L else 150L)
+            .setInterpolator(if (on) DecelerateInterpolator() else OvershootInterpolator(2f))
+            .start()
+    }
+
+    private fun finishGesture() {
+        consumed = true
+        removeCallbacks(longRun)
+        setPress(false)
+    }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            if (expanded) onToggle?.invoke(false)
-            return true
+        val slop = 14f * d
+        when (e.actionMasked) {
+            MotionEvent.ACTION_OUTSIDE -> {
+                if (expanded) onToggle?.invoke(false)
+                return true
+            }
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                pressed = true
+                consumed = false
+                setPress(true)
+                postDelayed(longRun, 420L)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!pressed || consumed) return true
+                val dx = e.x - downX
+                val dy = e.y - downY
+                if (abs(dx) > slop || abs(dy) > slop) removeCallbacks(longRun)
+                if (dy < -24f * d && abs(dy) > abs(dx)) {
+                    finishGesture()
+                    if (expanded) onToggle?.invoke(false) else onDismiss?.invoke()
+                } else if (dy > 24f * d && abs(dy) > abs(dx)) {
+                    finishGesture()
+                    if (!expanded) onSwipeDown?.invoke()
+                } else if (abs(dx) > 32f * d && abs(dx) > abs(dy)) {
+                    finishGesture()
+                    if (!expanded) onSwap?.invoke()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longRun)
+                val wasPressed = pressed
+                pressed = false
+                setPress(false)
+                if (wasPressed && !consumed) {
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (dx * dx + dy * dy <= slop * slop * 2.2f) handleTap(e.x, e.y)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longRun)
+                pressed = false
+                setPress(false)
+                return true
+            }
         }
-        return gestures.onTouchEvent(e)
+        return true
+    }
+
+    private fun handleTap(rawX: Float, rawY: Float) {
+        val i = item ?: return
+        val x = rawX - ox()
+        if (!expanded) {
+            if (secondary != null && bubT > 0.5f && x > curW + bubGap * 0.5f) {
+                onSwap?.invoke() // tap the bubble: it becomes the main activity
+                return
+            }
+            if (style.tapOpens && i.onOpen != null) i.onOpen.invoke() else onToggle?.invoke(true)
+            return
+        }
+        if (x < 0f || x > curW || rawY > curH + 4f * d) {
+            onToggle?.invoke(false)
+            return
+        }
+        val cx = x - flare
+        val tol = 6f * d
+        val hit = hits.firstOrNull {
+            cx >= it.first.left - tol && cx <= it.first.right + tol &&
+                    rawY >= it.first.top - tol && rawY <= it.first.bottom + tol
+        }
+        if (hit != null) {
+            hit.second.onClick()
+        } else {
+            i.onOpen?.invoke()
+            onToggle?.invoke(false)
+        }
     }
 
     // ---- drawing ------------------------------------------------------------------------
@@ -260,6 +442,25 @@ class IslandView(ctx: Context) : View(ctx) {
         path.close()
     }
 
+    private fun fillBackground(x: Float, y: Float, w: Float, h: Float, drawShape: () -> Unit) {
+        val st = style
+        p.style = Paint.Style.FILL
+        val sh = shader
+        if (sh != null) {
+            sm.setScale(w, h)
+            sm.postTranslate(x, y)
+            sh.setLocalMatrix(sm)
+            p.shader = sh
+            p.color = Color.BLACK
+            p.alpha = (255 * st.opacity / 100f).toInt()
+        } else {
+            p.shader = null
+            p.color = alphaOf(st.theme.bg1, st.opacity / 100f)
+        }
+        drawShape()
+        p.shader = null
+    }
+
     override fun onDraw(c: Canvas) {
         val i = item ?: return
         val st = style
@@ -276,23 +477,11 @@ class IslandView(ctx: Context) : View(ctx) {
         val rad = (radC + (radE - radC) * t).coerceAtMost(h / 2f).coerceAtLeast(0f)
         buildPath(w, h, f, rad)
 
-        // background
-        p.style = Paint.Style.FILL
-        val sh = shader
-        if (sh != null) {
-            sm.setScale(w, h)
-            sh.setLocalMatrix(sm)
-            p.shader = sh
-            p.color = Color.BLACK
-            p.alpha = (255 * st.opacity / 100f).toInt()
-        } else {
-            p.shader = null
-            p.color = alphaOf(th.bg1, st.opacity / 100f)
-        }
-        c.drawPath(path, p)
-        p.shader = null
+        c.save()
+        c.translate(ox(), 0f)
 
-        // inner border
+        fillBackground(0f, 0f, w, h) { c.drawPath(path, p) }
+
         if (st.border > 0f) {
             p.style = Paint.Style.STROKE
             p.strokeWidth = st.border * d * 2f
@@ -304,7 +493,6 @@ class IslandView(ctx: Context) : View(ctx) {
             p.style = Paint.Style.FILL
         }
 
-        // content
         val bw = w - 2f * f
         c.save()
         c.clipPath(path)
@@ -314,6 +502,38 @@ class IslandView(ctx: Context) : View(ctx) {
         val ea = ((t - 0.45f) / 0.55f).coerceIn(0f, 1f)
         if (ea > 0f) drawExpanded(c, i, bw, ea) else hits.clear()
         c.restore()
+
+        if (bubT > 0.02f && secondary != null) drawBubble(c, i)
+        c.restore()
+    }
+
+    /** The split bubble: a second ongoing activity as a small circle with a progress ring. */
+    private fun drawBubble(c: Canvas, i: Item) {
+        val s = secondary ?: return
+        val th = style.theme
+        val bd = min(compactH(i), curH)
+        val cx = curW + bubGap + bd / 2f
+        val cy = curH / 2f
+        val rr = bd / 2f * bubT.coerceIn(0f, 1.2f)
+
+        fillBackground(cx - bd / 2f, cy - bd / 2f, bd, bd) { c.drawCircle(cx, cy, rr, p) }
+        if (bubT < 0.5f) return
+        val a = ((bubT - 0.5f) * 2f).coerceIn(0f, 1f)
+
+        val frac = s.progressFn?.invoke() ?: s.progress
+        if (frac >= 0f) {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2.5f * d
+            r2.set(cx - rr + 3f * d, cy - rr + 3f * d, cx + rr - 3f * d, cy + rr - 3f * d)
+            p.color = alphaOf(th.track, a)
+            c.drawArc(r2, 0f, 360f, false, p)
+            p.color = alphaOf(accentOf(s.kind), a)
+            c.drawArc(r2, -90f, 360f * frac.coerceIn(0f, 1f), false, p)
+            p.style = Paint.Style.FILL
+        }
+        val isz = rr * 1.1f
+        drawIcon(c, s, cx - isz / 2f, cy - isz / 2f, isz, a)
+        if (a > 0.99f && s.progressFn != null) postInvalidateDelayed(1000)
     }
 
     private fun accentOf(k: Kind): Int {
@@ -474,13 +694,7 @@ class IslandView(ctx: Context) : View(ctx) {
         } else {
             p.color = alphaOf(accentOf(i.kind), a)
             c.drawCircle(x + s / 2f, y + s / 2f, s / 2f, p)
-            tp.textAlign = Paint.Align.CENTER
-            tp.typeface = Typeface.DEFAULT
-            tp.textSize = s * 0.5f
-            tp.color = alphaOf(Color.WHITE, a)
-            val fm = tp.fontMetrics
-            c.drawText(emoji(i.kind), x + s / 2f, y + s / 2f - (fm.ascent + fm.descent) / 2f, tp)
-            tp.textAlign = Paint.Align.LEFT
+            Icons.draw(c, kindIcon(i.kind), x + s / 2f, y + s / 2f, s * 0.56f, alphaOf(Color.WHITE, a))
         }
     }
 
@@ -519,8 +733,6 @@ class IslandView(ctx: Context) : View(ctx) {
         c.drawPath(path2, p)
     }
 
-    private fun withAlpha(color: Int, a: Float): Int = alphaOf(color, a)
-
     private fun kindColor(k: Kind): Int = when (k) {
         Kind.IDLE -> 0xFF636366.toInt()
         Kind.CALL -> 0xFF30D158.toInt()
@@ -530,16 +742,18 @@ class IslandView(ctx: Context) : View(ctx) {
         Kind.NOTIF -> 0xFF0A84FF.toInt()
         Kind.CHARGE -> 0xFF30D158.toInt()
         Kind.LIVE -> 0xFF5E5CE6.toInt()
+        Kind.VOLUME -> 0xFF64D2FF.toInt()
     }
 
-    private fun emoji(k: Kind): String = when (k) {
-        Kind.IDLE -> "🕒"
-        Kind.CALL -> "📞"
-        Kind.ALARM -> "⏰"
-        Kind.TIMER -> "⏱"
-        Kind.MEDIA -> "🎵"
-        Kind.NOTIF -> "🔔"
-        Kind.CHARGE -> "⚡"
-        Kind.LIVE -> "📍"
+    private fun kindIcon(k: Kind): Int = when (k) {
+        Kind.IDLE -> Ic.CLOCK
+        Kind.CALL -> Ic.PHONE
+        Kind.ALARM -> Ic.CLOCK
+        Kind.TIMER -> Ic.TIMER
+        Kind.MEDIA -> Ic.MUSIC
+        Kind.NOTIF -> Ic.BELL
+        Kind.CHARGE -> Ic.BOLT
+        Kind.LIVE -> Ic.PIN
+        Kind.VOLUME -> Ic.VOLUME
     }
 }

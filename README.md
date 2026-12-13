@@ -31,9 +31,18 @@ A dependency-free Kotlin app that draws an iPhone-style Dynamic Island, or a cam
 
 **Apps tab**: allow or block notifications per app, with search.
 
+## What is new in v3
+
+- Redesigned app: grouped cards, icon tiles, theme gallery, bottom navigation and a welcome/setup guide. All icons are drawn in code.
+- Faster touch: the island reacts on touch-down, has a larger invisible touch area, and swipes fire as soon as the finger has moved.
+- **Show above everything**: an optional accessibility service puts the island in a layer above the status bar and other apps, so it covers what is below it.
+- Split bubble: a second activity (e.g. timer plus music) shows as a small bubble. Tap it or swipe sideways to swap.
+- Volume and ringer HUD, quiet hours, hide the island in chosen apps, swipe down for the notification panel, screenshot button.
+- Notification history (memory only), backup/restore of settings, troubleshoot tools, privacy page.
+
 ## Gestures
 
-Tap expands. Tap the header to open the source app. Swipe up collapses, or dismisses. Long-press does what you chose in Behavior.
+Tap expands (or opens the app, if chosen). Swipe up closes or dismisses. Swipe down opens the notification panel. Swipe sideways swaps the main activity and the bubble. Press and hold does what you chose in Behavior.
 
 ## Build
 
@@ -42,17 +51,20 @@ Tap expands. Tap the header to open the source app. Swipe up collapses, or dismi
 
 ## First-time setup on the phone
 
-The Home tab shows a tick for each step.
+The app opens with a setup guide (Home > top row reopens it).
 
-1. Allow display over other apps.
-2. Allow notification access. If it is greyed out: App info > three dots > Allow restricted settings.
-3. App info > Battery > Unrestricted, and turn off "Put unused apps to sleep" for this app.
+1. Allow notification access. If it is greyed out: App info > three dots > Allow restricted settings.
+2. Turn on the accessibility option "Show above everything" (recommended). Without it, allow Display over other apps and the island sits below the status bar.
+3. App info > Battery > Unrestricted.
 
-Also turn off Samsung's pop-up (heads-up) notifications in Settings > Notifications, otherwise they sit on top of the island.
+## Before publishing to Google Play
+
+- Change `applicationId` and sign with your own key.
+- Add a privacy policy URL, and complete the Accessibility API declaration and the Notification access (sensitive permissions) forms. `QUERY_ALL_PACKAGES` also needs a declaration, or can be replaced with a `<queries>` entry.
 
 ## Known limits
 
-- Android doesn't let third-party overlays draw on the lock screen.
+- Drawing on the lock screen is up to Android and the device; it may not show there.
 - It is an overlay, so Samsung status icons may peek out on either side of it. Use Horizontal offset and size sliders to fit your camera.
 - Call and alarm buttons only appear if the app puts them in its notification. If not, tap the island to open the app.
 - Inline reply uses a small dialog, because an overlay can't show the keyboard.

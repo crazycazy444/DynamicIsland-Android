@@ -64,7 +64,8 @@ object Demo {
     /** The always-visible pill. What it shows when collapsed depends on the "idle content" setting. */
     fun idle(
         ctx: Context, st: Style, torchOn: Boolean,
-        onTorch: () -> Unit, onTimer: () -> Unit, onSettings: () -> Unit
+        onTorch: () -> Unit, onTimer: () -> Unit, onSettings: () -> Unit,
+        onCapture: (() -> Unit)? = null
     ): Item {
         val now = Date()
         val time = android.text.format.DateFormat.getTimeFormat(ctx).format(now)
@@ -78,14 +79,15 @@ object Demo {
             3 -> shortDate
             else -> ""
         }
+        val btns = ArrayList<Btn>()
+        btns.add(Btn(if (torchOn) "Torch off" else "Torch") { onTorch() })
+        btns.add(Btn("Timer") { onTimer() })
+        if (onCapture != null) btns.add(Btn("Capture") { onCapture() })
+        btns.add(Btn("Settings") { onSettings() })
         return Item(
             Kind.IDLE, time, "$longDate · $bolt$level%",
             compact = compact, progress = level / 100f,
-            buttons = listOf(
-                Btn(if (torchOn) "Torch off" else "Torch") { onTorch() },
-                Btn("5 min timer") { onTimer() },
-                Btn("Settings") { onSettings() }
-            )
+            buttons = btns
         )
     }
 }

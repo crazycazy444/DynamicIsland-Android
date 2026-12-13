@@ -1,5 +1,6 @@
 package com.example.dynamicisland
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
@@ -15,6 +16,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -30,13 +32,18 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.Gravity
 import android.view.WindowManager
+import java.util.Calendar
 import kotlin.math.min
 
 /**
  * Brain of the island. It is a NotificationListenerService, so Android keeps it alive for us.
  *
  * Priority: call/alarm > notification or alert > timer > live activity > media > idle pill.
- * The overlay window exists only while something is shown (the idle pill counts when enabled).
+ * The second item in that list (if any) shows as a small split bubble next to the main pill.
+ *
+ * Window: when the accessibility helper is enabled the island is drawn in the accessibility overlay
+ * layer, which sits above the status bar and covers everything below it. Otherwise it falls back to a
+ * normal "display over other apps" overlay.
  */
 class IslandService : NotificationListenerService() {
 
@@ -57,6 +64,14 @@ class IslandService : NotificationListenerService() {
             Notification.CATEGORY_WORKOUT,
             Notification.CATEGORY_LOCATION_SHARING
         )
+
+        /** Ask Android to reconnect the notification listener (used by the Troubleshoot button). */
+        fun rebind(ctx: Context) {
+            try {
+                NotificationListenerService.requestRebind(ComponentName(ctx, IslandService::class.java))
+            } catch (e: Exception) {
+            }
+        }
     }
 
     private val h = Handler(Looper.getMainLooper())
@@ -66,6 +81,7 @@ class IslandService : NotificationListenerService() {
 
     private var view: IslandView? = null
     private var attached = false
+    private var usingA11y = false
     private var lp: WindowManager.LayoutParams? = null
 
     private var call: Item? = null
@@ -76,6 +92,9 @@ class IslandService : NotificationListenerService() {
     private var media: Item? = null
     private var idle: Item? = null
     private var idleSig = ""
+    private var rot = 0
+    private var candSig = ""
+    private var fgPkg = ""
 
     private var stopwatch = false
     private var timerStart = 0L
@@ -83,6 +102,7 @@ class IslandService : NotificationListenerService() {
     private var timerTotal = 1L
 
     private val sigs = HashMap<String, Int>()
+    private val history = ArrayDeque<Hist>()
 
     private var msm: MediaSessionManager? = null
     private var ctrl: MediaController? = null
@@ -98,7 +118,6 @@ class IslandService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
         prefs = Prefs.get(this)
         style = Style.from(prefs)
     }
@@ -180,7 +199,7 @@ class IslandService : NotificationListenerService() {
         val old = style
         style = Style.from(prefs)
         view?.style = style
-        if (old.idleShow != style.idleShow || old.idleContent != style.idleContent) registerRx()
+        if (old.idleShow != style.idleShow || old.hud != style.hud) registerRx()
         if (!style.fMedia) media = null
         if (!style.fCalls) call = null
         if (!style.fLive) live.clear()
@@ -192,11 +211,22 @@ class IslandService : NotificationListenerService() {
 
     private fun suppressed(): Boolean =
         !style.enabled ||
-                (style.hideLandscape && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+                (style.hideLandscape && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) ||
+                (fgPkg.isNotEmpty() && fgPkg in style.hideIn)
+
+    /** Called by the accessibility helper whenever a different app comes to the front. */
+    fun onForeground(pkg: String) {
+        if (pkg == fgPkg || pkg == packageName) return
+        if (packageManager.getLaunchIntentForPackage(pkg) == null) return // ignore system UI, keyboards
+        fgPkg = pkg
+        if (style.hideIn.isNotEmpty()) render()
+    }
 
     // ---- window -------------------------------------------------------------------------
 
     private val dens: Float get() = resources.displayMetrics.density
+
+    private fun a11y(): IslandAccessibility? = IslandAccessibility.instance
 
     private fun params(w: Int, hh: Int): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -204,9 +234,9 @@ class IslandService : NotificationListenerService() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        return WindowManager.LayoutParams(
-            w, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
-        ).apply {
+        val type = if (usingA11y) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        return WindowManager.LayoutParams(w, hh, type, flags, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = (style.y * dens).toInt()
             x = (style.x * dens).toInt()
@@ -230,10 +260,55 @@ class IslandService : NotificationListenerService() {
         }
     }
 
-    private fun pick(): Item? = call ?: flashItem ?: timer ?: live.values.firstOrNull() ?: media ?: idle
+    /** The accessibility helper was turned on or off: move the island to the right window layer. */
+    fun rebuildWindow() {
+        h.post {
+            val v = view
+            if (v != null && attached) {
+                try {
+                    wm.removeView(v)
+                } catch (e: Exception) {
+                }
+            }
+            attached = false
+            view = null
+            lp = null
+            render()
+        }
+    }
+
+    // Candidates, in priority order. The first is the main pill, the next one is the bubble.
+    private fun candidates(): List<Item> {
+        val l = ArrayList<Item>(4)
+        call?.let { l.add(it) }
+        flashItem?.let { l.add(it) }
+        timer?.let { l.add(it) }
+        for (v in live.values) l.add(v)
+        media?.let { l.add(it) }
+        val sig = l.joinToString(",") { "${it.kind}:${it.key}:${it.pkg}" }
+        if (sig != candSig) {
+            candSig = sig
+            rot = 0
+        }
+        return l
+    }
+
+    private fun pick(): Item? {
+        val l = candidates()
+        return if (l.isEmpty()) idle else l[rot % l.size]
+    }
+
+    private fun second(): Item? {
+        if (!style.split || style.notch) return null
+        val l = candidates()
+        return if (l.size < 2) null else l[(rot + 1) % l.size]
+    }
 
     private fun createView(): IslandView {
-        val nv = IslandView(this)
+        val oc: Context = a11y() ?: this
+        usingA11y = oc !== this
+        wm = oc.getSystemService(WINDOW_SERVICE) as WindowManager
+        val nv = IslandView(oc)
         nv.style = style
         nv.sizeCb = { w, hh ->
             val l = lp
@@ -252,9 +327,16 @@ class IslandService : NotificationListenerService() {
         }
         nv.onDismiss = { dismissCurrent() }
         nv.onLong = { if (style.longSettings) openSettings() else dismissCurrent() }
+        nv.onSwap = {
+            rot = (rot + 1) % 8
+            render()
+        }
+        nv.onSwipeDown = { if (style.swipeDown) shade() }
         view = nv
         return nv
     }
+
+    private fun canShow(): Boolean = a11y() != null || Settings.canDrawOverlays(this)
 
     private fun render() {
         if (suppressed()) {
@@ -266,12 +348,12 @@ class IslandService : NotificationListenerService() {
             hideIsland()
             return
         }
-        if (!Settings.canDrawOverlays(this)) return
+        if (!canShow()) return
 
         val v = view ?: createView()
-        v.bind(cur)
+        v.bind(cur, second())
         if (!attached) {
-            val l = params(v.widthPx, v.heightPx)
+            val l = params(v.winWidth, v.winHeight)
             lp = l
             try {
                 wm.addView(v, l)
@@ -340,6 +422,27 @@ class IslandService : NotificationListenerService() {
         }
     }
 
+    // ---- actions that need the accessibility helper -------------------------------------
+
+    fun shade() {
+        a11y()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+    }
+
+    fun capture() {
+        view?.setExpanded(false)
+        h.postDelayed({
+            a11y()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+        }, 450)
+    }
+
+    // ---- notification history (kept in memory only) -------------------------------------
+
+    fun historySnapshot(): List<Hist> = history.toList()
+
+    fun clearHistory() {
+        history.clear()
+    }
+
     // ---- idle pill ----------------------------------------------------------------------
 
     private fun refreshIdle(force: Boolean = false) {
@@ -351,7 +454,9 @@ class IslandService : NotificationListenerService() {
             }
             return
         }
-        val it = Demo.idle(this, style, torchOn,
+        val capFn: () -> Unit = { capture() }
+        val built = Demo.idle(
+            this, style, torchOn,
             onTorch = { toggleTorch() },
             onTimer = {
                 view?.setExpanded(false)
@@ -360,12 +465,14 @@ class IslandService : NotificationListenerService() {
             onSettings = {
                 view?.setExpanded(false)
                 openSettings()
-            })
-        val sig = "${it.title}|${it.compact}|${it.subtitle}|$torchOn|${style.idleContent}"
+            },
+            onCapture = if (a11y() != null) capFn else null
+        )
+        val sig = "${built.title}|${built.compact}|${built.subtitle}|$torchOn|${style.idleContent}|${a11y() != null}"
         if (!force && sig == idleSig && idle != null) return
         idleSig = sig
         val wasShown = pick() === idle
-        idle = it
+        idle = built
         if (wasShown || pick() === idle) render()
     }
 
@@ -404,7 +511,7 @@ class IslandService : NotificationListenerService() {
         }
     }
 
-    /** Something urgent (charging, timer finished): jumps the queue. */
+    /** Something urgent (charging, timer finished, volume): jumps the queue. */
     private fun alert(i: Item, ms: Long) {
         val cur = flashItem
         if (cur != null && cur.kind == Kind.NOTIF) queue.addFirst(cur)
@@ -437,6 +544,15 @@ class IslandService : NotificationListenerService() {
         if (changed) render()
     }
 
+    private fun inQuietHours(): Boolean {
+        if (!style.quiet) return false
+        val cal = Calendar.getInstance()
+        val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val s = style.qStart
+        val e = style.qEnd
+        return if (s <= e) now in s until e else (now >= s || now < e)
+    }
+
     private fun handle(sbn: StatusBarNotification) {
         if (!style.enabled) return
         val n = sbn.notification ?: return
@@ -459,6 +575,7 @@ class IslandService : NotificationListenerService() {
             if (ongoing) return
             if (cat != null && cat in SKIP) return
             if (sbn.packageName in style.blocked) return
+            if (inQuietHours()) return
             // Do Not Disturb: 1 = everything allowed, higher = some filtering is on.
             if (style.dnd && currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL) return
             val rm = NotificationListenerService.Ranking()
@@ -519,6 +636,12 @@ class IslandService : NotificationListenerService() {
             isLive -> Kind.LIVE
             else -> Kind.NOTIF
         }
+        val open: () -> Unit = {
+            try {
+                n.contentIntent?.send()
+            } catch (e: Exception) {
+            }
+        }
         val item = Item(
             kind = kind,
             title = title.ifBlank { app },
@@ -529,12 +652,7 @@ class IslandService : NotificationListenerService() {
             icon = iconFor(n, sbn.packageName, !hide),
             buttons = buttons,
             autoExpand = newPersistent && buttons.isNotEmpty(),
-            onOpen = {
-                try {
-                    n.contentIntent?.send()
-                } catch (e: Exception) {
-                }
-            }
+            onOpen = open
         )
         when {
             persistent -> {
@@ -545,7 +663,11 @@ class IslandService : NotificationListenerService() {
                 live[sbn.key] = item
                 render()
             }
-            else -> enqueueNotif(item)
+            else -> {
+                history.addFirst(Hist(System.currentTimeMillis(), app, sbn.packageName, title, text, open))
+                while (history.size > 50) history.removeLast()
+                enqueueNotif(item)
+            }
         }
     }
 
@@ -599,7 +721,7 @@ class IslandService : NotificationListenerService() {
         }
     }
 
-    // ---- demos (used by the "test" buttons in the app) ----------------------------------
+    // ---- demos (used by the "try it" tiles in the app) ----------------------------------
 
     fun demo(kind: Int) {
         when (kind) {
@@ -620,6 +742,12 @@ class IslandService : NotificationListenerService() {
             2 -> alert(Demo.media(), 8000)
             3 -> alert(Demo.charge(Demo.batteryLevel(this)), 5000)
             4 -> startTimer(5 * 60_000L)
+            5 -> { // split bubble: a timer plus music
+                media = Demo.media()
+                h.removeCallbacks(dropMedia)
+                h.postDelayed(dropMedia, 25_000)
+                startTimer(5 * 60_000L)
+            }
         }
     }
 
@@ -738,7 +866,29 @@ class IslandService : NotificationListenerService() {
         render()
     }
 
-    // ---- receivers: charging + idle refresh ---------------------------------------------
+    // ---- volume and ringer HUD ----------------------------------------------------------
+
+    private fun onVolume(i: Intent) {
+        if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return
+        val v = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
+        val am = getSystemService(AudioManager::class.java)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (v < 0 || max <= 0) return
+        val pct = v * 100 / max
+        alert(Item(Kind.VOLUME, "Volume", "$pct%", compact = "Volume · $pct%", progress = v.toFloat() / max), 1600)
+    }
+
+    private fun onRinger() {
+        val am = getSystemService(AudioManager::class.java)
+        val label = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Ring"
+        }
+        alert(Item(Kind.VOLUME, label, "Ringer mode", compact = label), 2000)
+    }
+
+    // ---- receivers: charging, HUD, idle refresh -----------------------------------------
 
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -753,6 +903,8 @@ class IslandService : NotificationListenerService() {
                         6000
                     )
                 }
+                "android.media.VOLUME_CHANGED_ACTION" -> if (style.hud) onVolume(intent)
+                AudioManager.RINGER_MODE_CHANGED_ACTION -> if (style.hud) onRinger()
                 else -> refreshIdle() // time tick, battery level, timezone
             }
         }
@@ -763,6 +915,10 @@ class IslandService : NotificationListenerService() {
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_BATTERY_LOW)
+            if (style.hud) {
+                addAction("android.media.VOLUME_CHANGED_ACTION")
+                addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            }
             if (style.idleShow) {
                 addAction(Intent.ACTION_TIME_TICK)
                 addAction(Intent.ACTION_BATTERY_CHANGED)
@@ -882,7 +1038,8 @@ class IslandService : NotificationListenerService() {
                 t.compact = s
                 t.progress = left.toFloat() / timerTotal
             }
-            view?.invalidate()
+            val v = view
+            if (v != null && v.item === t) v.bind(t, second()) else v?.invalidate()
             h.postDelayed(this, 1000)
         }
     }

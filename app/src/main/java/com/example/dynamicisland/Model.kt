@@ -2,9 +2,19 @@ package com.example.dynamicisland
 
 import android.graphics.Bitmap
 
-enum class Kind { IDLE, CALL, ALARM, TIMER, MEDIA, NOTIF, CHARGE, LIVE }
+enum class Kind { IDLE, CALL, ALARM, TIMER, MEDIA, NOTIF, CHARGE, LIVE, VOLUME }
 
 enum class Glyph { NONE, PREV, PLAY, PAUSE, NEXT }
+
+/** One entry in the in-memory notification history shown in the app. */
+class Hist(
+    val time: Long,
+    val app: String,
+    val pkg: String,
+    val title: String,
+    val text: String,
+    val open: (() -> Unit)?
+)
 
 /** A button on the expanded island. color == 0 means "use the theme's button colour". */
 class Btn(

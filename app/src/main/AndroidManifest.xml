@@ -9,7 +9,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
-        android:label="Dynamic Island"
+        android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
@@ -30,15 +30,29 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.DeviceDefault.Light.Dialog" />
 
-        <!-- The system keeps this bound once notification access is granted. It owns the overlay. -->
+        <!-- The system keeps this bound once notification access is granted. It is the brain of the island. -->
         <service
             android:name=".IslandService"
             android:exported="true"
-            android:label="Dynamic Island"
+            android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- Optional: lets the island draw above the status bar. See IslandAccessibility.kt. -->
+        <service
+            android:name=".IslandAccessibility"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
         </service>
     </application>
 </manifest>

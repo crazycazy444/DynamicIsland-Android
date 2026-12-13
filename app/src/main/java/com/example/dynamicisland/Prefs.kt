@@ -90,6 +90,14 @@ class Style(
     val fNotif: Boolean,
     val fCharge: Boolean,
     val fLive: Boolean,
+    val split: Boolean,
+    val fit: Boolean,
+    val hud: Boolean,
+    val quiet: Boolean,
+    val qStart: Int,
+    val qEnd: Int,
+    val swipeDown: Boolean,
+    val hideIn: Set<String>,
     val blocked: Set<String>
 ) {
     companion object {
@@ -138,6 +146,14 @@ class Style(
                 fNotif = p.getBoolean("fn", true),
                 fCharge = p.getBoolean("fch", true),
                 fLive = p.getBoolean("fl2", true),
+                split = p.getBoolean("split", true),
+                fit = p.getBoolean("fit", true),
+                hud = p.getBoolean("hud", false),
+                quiet = p.getBoolean("qh", false),
+                qStart = p.getInt("qs", 22 * 60),
+                qEnd = p.getInt("qe", 7 * 60),
+                swipeDown = p.getBoolean("sd", true),
+                hideIn = HashSet(p.getStringSet("hideIn", emptySet()) ?: emptySet()),
                 blocked = HashSet(p.getStringSet("blocked", emptySet()) ?: emptySet())
             )
         }

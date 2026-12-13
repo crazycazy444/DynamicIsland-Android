@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dynamic Island</string>
+    <string name="a11y_description">Lets Dynamic Island draw above the status bar, know which app is open so it can hide in apps you choose, and run actions you tap such as screenshot and the notification shade. It never reads what is on your screen or what you type.</string>
+</resources>
