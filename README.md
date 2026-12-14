@@ -1,72 +1,85 @@
-# Dynamic Island for Android (Galaxy A16)
+# Dynamic Island 4.0 for Android (Galaxy A16)
 
-A dependency-free Kotlin app that draws an iPhone-style Dynamic Island, or a camera-style notch, at the top of the screen. Everything is configured from the app, with a live preview.
+A dependency-free Kotlin app that draws a Dynamic Island, or a notch, at the top of the screen and turns it into a small command centre. Package `com.example.dynamicisland`, `versionName 4.0`, `versionCode 4`, minSdk 26, target/compile SDK 34, AGP 8.5.2, Kotlin 1.9.24, Java 17. No third-party libraries (JUnit is used only by `gradle test`).
 
-## Features
+> **Build status: not compiled on a phone or in Android Studio by me.** The sandbox had no Android SDK. What I could verify: every file has balanced brackets, and `Parse.kt` plus its 15 unit tests were compiled with a real Kotlin compiler and all tests pass. Everything else was reviewed by reading. Expect to fix a compile error or two on the first `gradle assembleRelease`, and tell me the exact message.
 
-**Two shapes**
-- **Island**: a floating pill.
-- **Notch**: attached to the top edge with curved ears. Switching resets sizes to that shape's defaults.
+## How to add this to your repository
 
-**Always visible**: an idle pill that stays on screen even when nothing is happening. It can be empty, or show the clock, battery or date. Tap it for quick actions: flashlight, 5 minute timer, settings.
+1. Copy the whole `app/src` folder over your repo's `app/src` (it adds files and replaces the older ones).
+2. Replace `app/build.gradle.kts` (only changes: `versionCode = 4`, `versionName = "4.0"`, and a `testImplementation` line for JUnit).
+3. Leave `settings.gradle.kts`, the root `build.gradle.kts`, `gradle.properties`, the Gradle wrapper and `.github/workflows` alone. They are not touched.
+4. Build with `gradle assembleRelease --no-daemon`. The APK is in `app/build/outputs/apk/release/`.
+5. Optional: `gradle test` runs `ParseTest`.
 
-**Content**
-- Music/video: art, title, artist, equalizer, prev / play-pause / next, progress bar.
-- Calls and alarms: Answer / Decline, Snooze / Dismiss from the notification's own buttons.
-- Notifications: grouped per app with a counter, short queue for the rest, quick Reply from the island, action buttons.
-- Timer (presets and custom), stopwatch, charging and low-battery alerts.
-- Live activities: navigation, stopwatch, workout, location sharing notifications stay on screen while active.
+New source files: `Parse`, `TimerManager`, `BatteryMonitor`, `WeatherManager`, `FocusManager`, `ClipboardModule`, `EdgeLighting`, `AppLauncher`, `ActionReceiver`, `VoiceActivity`, `ModulesPage`, plus the unit test. Rewritten: `IslandService`, `IslandView`, `Model`, `Prefs`, `Demo`, `MainActivity`. Small edits: `Icons`, `Ui`, `AppsPage`, `AndroidManifest.xml`.
 
-**Customise (Style tab)**
-- 8 themes (Classic, Graphite, Midnight, Aurora, Sunset, Forest, Berry, Light) plus a custom theme with background, gradient and accent colour pickers.
-- Idle size, active size, expanded width and height, collapsed roundness, expanded corner radius, notch ear size.
-- Distance from top, horizontal offset, opacity, border, text size.
-- Animation speed (slow / normal / fast) and style (bouncy / smooth).
+## What is in 4.0
 
-**Behavior tab**
-- Idle pill on/off and what it shows.
-- Turn each content type on or off.
-- How long notifications stay, respect Do Not Disturb, hide message content.
-- Tap action (expand or open app), long-press action (dismiss or open settings), auto-collapse time, haptics, hide in landscape.
+**Smart priority manager** (`IslandService`): call > urgent alert or notification > screen recording > timers and stopwatch > navigation and live activities > focus > music > idle pill. The top one is the main pill, the second shows as a split bubble, and you can swipe between all of them. Notifications in the queue are sorted by Android's own importance.
 
-**Apps tab**: allow or block notifications per app, with search.
+| Module | What it does | Needs |
+|---|---|---|
+| Music | Artwork (also a soft background), title, artist, animated waveform, position and duration, progress, prev / play-pause / next (only the controls the player supports) | Notification access |
+| Timers | Several countdowns with labels, pause / resume / +1 min / cancel, stopwatch with laps, sound and vibration options. Saved, so they survive a restart. End alarm is a battery-friendly Android alarm | Nothing extra |
+| Calls | Incoming and ongoing call with live duration, contact name and photo when the dialler puts them in its notification, Answer / Decline using the notification's own buttons | Notification access |
+| Charging | Percent, source (AC / USB / wireless), temperature, Android's own time-to-full when it is reliable, full-charge and low-battery alerts, four charging colour styles | Nothing extra |
+| Weather | Temperature, conditions, humidity, wind, 3-day forecast, rain alerts, rain animation | **User configures** place and turns it on. Open-Meteo, no key. Internet |
+| Navigation | Next instruction, distance, arrival time, progress when present, app icon | Notification access |
+| Clipboard | Copied-text preview, copy again, history with a limit you choose, clear | You turn it on |
+| Screen recording | Indicator with running time from the recorder's visible notification | Notification access |
+| Payments / NFC | M-Pesa and wallet notifications, amount, status, NFC on/off indicator | Notification access |
+| Launcher | Favourite apps with categories and order, recent apps | Nothing extra |
+| Gestures | Single tap, double tap, long press, swipe left / right / up / down, each set to an action. Move-island drag. Sensitivity slider | Swipe-down panel and screenshot need the accessibility option |
+| Themes | iPhone, Graphite, Midnight, Aurora, Sunset, Forest, Berry, Light, Transparent, Glass, Gradient, Neon, AMOLED, Material, and a custom theme | |
+| Animations | Spring, Smooth, Fade, Elastic, speed, arrival pop, music waveform, charging and recording pulse. Respects Android's "remove animations" | |
+| Focus mode | Four profiles, length, daily schedule, allowed apps, countdown, completion | Nothing extra |
+| Voice | Mic button opens Android's speech window. Timer, open app, battery, weather, stopwatch, focus, notes, reminders | A speech service on the phone |
+| Edge lighting | Glowing frame for notifications and charging, pulse or sweep, colour, duration, speed | Overlay access |
 
-## What is new in v3
+Everything from v3 stays: always-visible idle pill, island and notch shapes, split bubble, per-app block list, hide-in-apps, quiet hours, volume HUD, history, backup and restore.
 
-- Redesigned app: grouped cards, icon tiles, theme gallery, bottom navigation and a welcome/setup guide. All icons are drawn in code.
-- Faster touch: the island reacts on touch-down, has a larger invisible touch area, and swipes fire as soon as the finger has moved.
-- **Show above everything**: an optional accessibility service puts the island in a layer above the status bar and other apps, so it covers what is below it.
-- Split bubble: a second activity (e.g. timer plus music) shows as a small bubble. Tap it or swipe sideways to swap.
-- Volume and ringer HUD, quiet hours, hide the island in chosen apps, swipe down for the notification panel, screenshot button.
-- Notification history (memory only), backup/restore of settings, troubleshoot tools, privacy page.
+## Permissions, and why
 
-## Gestures
+- **Notification access** (required): reads notifications, calls, payments and media sessions. Stays on the phone.
+- **Accessibility service "Show above everything"** (optional): draws the island above the status bar, tells which app is in front for "Hide island in apps", and runs the screenshot and notification-panel actions. `canRetrieveWindowContent` is false: it cannot read your screen or typing. A disclosure dialog explains this before the settings open.
+- **Display over other apps** (fallback if you skip accessibility): draws the island and edge lighting.
+- **SYSTEM_ALERT_WINDOW, VIBRATE**: for the overlay and timer buzz.
+- **INTERNET**: used only by the optional weather module. If you never turn weather on, no network request is made.
+- **`<queries>` entry** for launcher apps replaces the broad `QUERY_ALL_PACKAGES` permission that v3 had.
+- **No** microphone, contacts, phone-state, location, camera, storage or exact-alarm permissions.
 
-Tap expands (or opens the app, if chosen). Swipe up closes or dismisses. Swipe down opens the notification panel. Swipe sideways swaps the main activity and the bubble. Press and hold does what you chose in Behavior.
+## Requires external configuration
 
-## Build
+Only weather: enter a place name, latitude and longitude in Modules > Weather and turn it on. The provider is Open-Meteo (free, no key, non-commercial terms apply). No key is stored in the source.
 
-1. Open the `DynamicIsland` folder in Android Studio and let it sync.
-2. Enable USB debugging on the phone and press Run. Or Build > Build APK(s) with the `release` variant (signed with the debug key so it installs directly).
+## Android platform limits (not bugs)
+
+- **Clipboard**: since Android 10 an app is only told about copies while it is in front. Use "Capture clipboard now" in Modules, or the island shows copies made while this app is open.
+- **Calls**: Answer and Decline work only if the dialler's notification offers those buttons. There is no way around that and the app does not try. Contact name and photo come only from that notification.
+- **Screen recording**: detected from the system or Samsung recorder's visible notification. The island cannot start, stop or hide a recording.
+- **Navigation**: parsed from the navigation app's notification. It is not a direct Google Maps integration, and apps word these notifications differently.
+- **Payments**: the status says "Confirmed" only when the notification text says so. Anything that looks like a PIN or one-time code is never shown. The app cannot start payments or read accounts.
+- **Voice**: Android's own recogniser does the listening. The app asks it to prefer offline, but the phone's speech service decides whether audio is processed on-device.
+- **Timers**: alarms are inexact (exact alarms need a special permission), so in deep sleep the end alert can come a minute or two late. While the phone is awake it is on time.
+- **Lock screen**: whether overlays show there depends on Android and the device. Not promised.
+- **Drag-and-drop ordering** of favourites is done with up / down buttons. **Recently used apps** means apps opened from the island or seen in front by the accessibility helper; real usage history needs a special "usage access" permission I did not add.
+- Samsung may hold the app back. Set Battery to Unrestricted, and use Allow restricted settings if accessibility is greyed out.
 
 ## First-time setup on the phone
 
-The app opens with a setup guide (Home > top row reopens it).
-
-1. Allow notification access. If it is greyed out: App info > three dots > Allow restricted settings.
-2. Turn on the accessibility option "Show above everything" (recommended). Without it, allow Display over other apps and the island sits below the status bar.
-3. App info > Battery > Unrestricted.
+1. Install, open, follow the welcome guide.
+2. Allow notification access.
+3. Turn on the accessibility option (recommended), or allow Display over other apps.
+4. Battery > Unrestricted.
 
 ## Before publishing to Google Play
 
-- Change `applicationId` and sign with your own key.
-- Add a privacy policy URL, and complete the Accessibility API declaration and the Notification access (sensitive permissions) forms. `QUERY_ALL_PACKAGES` also needs a declaration, or can be replaced with a `<queries>` entry.
+Change `applicationId`, sign with your own key, add a privacy policy URL, and complete the Accessibility API declaration and the notification-access forms. The privacy text in the app (More > Privacy) is a starting point.
 
-## Known limits
+## Known issues / not done
 
-- Drawing on the lock screen is up to Android and the device; it may not show there.
-- It is an overlay, so Samsung status icons may peek out on either side of it. Use Horizontal offset and size sliders to fit your camera.
-- Call and alarm buttons only appear if the app puts them in its notification. If not, tap the island to open the app.
-- Inline reply uses a small dialog, because an overlay can't show the keyboard.
-- The "Time's up" alert can arrive a moment late if the phone is in deep sleep.
-- Written against Android SDK 34 and not compiled on a real device by me, so expect to fix a compile error or small bug on the first build.
+- Not built or run on a device (see top).
+- Edge lighting and weather rain use simple canvas drawing, not photo-quality effects.
+- No Room or DataStore: settings use `SharedPreferences`, timers are saved as a small JSON string, history is in memory.
+- The module classes are plain Kotlin objects wired through `IslandService`, not a larger rewrite of the existing architecture.

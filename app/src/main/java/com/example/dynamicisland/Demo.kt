@@ -1,14 +1,11 @@
 package com.example.dynamicisland
 
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Sample items used by the in-app preview and the "test" buttons, plus the idle-pill builder. */
+/** Sample items used by the in-app preview and the "try it live" tiles, plus the idle-pill builder. */
 object Demo {
 
     private val RED = 0xFFFF453A.toInt()
@@ -24,7 +21,7 @@ object Demo {
     fun media(): Item = Item(
         Kind.MEDIA, "Midnight City", "M83",
         compact = "Midnight City · M83", playing = true,
-        progressFn = { 0.4f },
+        progressFn = { 0.4f }, durationMs = 243_000L,
         buttons = listOf(
             Btn(glyph = Glyph.PREV) {}, Btn(glyph = Glyph.PAUSE) {}, Btn(glyph = Glyph.NEXT) {}
         )
@@ -45,49 +42,52 @@ object Demo {
     )
 
     fun charge(level: Int = 78): Item = Item(
-        Kind.CHARGE, "Charging", "$level%", compact = "Charging · $level%", progress = level / 100f
+        Kind.CHARGE, "Charging", "$level%", compact = "Charging · $level%", progress = level / 100f,
+        playing = true, accent = GREEN, detail = "USB · 31.0°C"
     )
 
-    fun batteryLevel(ctx: Context): Int {
-        val b = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val l = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val s = b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        return if (l < 0 || s <= 0) 0 else l * 100 / s
-    }
+    fun payment(): Item = Item(
+        Kind.PAYMENT, "M-PESA · KSh 1,500.00", "Sent · Confirmed (sample)", key = "demo-pay",
+        compact = "M-PESA · KSh 1,500.00", accent = GREEN, iconId = Ic.WALLET
+    )
 
-    private fun isCharging(ctx: Context): Boolean {
-        val b = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val st = b?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        return st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
-    }
+    fun recording(): Item = Item(
+        Kind.RECORDING, "Recording · 0:42", "Screen recording is on", key = "demo-rec",
+        compact = "Recording · 0:42", accent = RED, buttons = listOf(Btn("Stop", color = RED) {})
+    )
+
+    fun nav(): Item = Item(
+        Kind.NAV, "Turn left onto Ngong Road", "400 m · ETA 14:25 · Maps (sample)", key = "demo-nav",
+        compact = "400 m · Turn left"
+    )
+
+    fun batteryLevel(ctx: Context): Int = BatteryMonitor.read(ctx).level
+
+    /** Placeholder icon buttons for the preview. The real ones are built by the service. */
+    fun previewButtons(): List<Btn> = listOf(
+        Btn(iconId = Ic.SUN) {}, Btn(iconId = Ic.TIMER) {}, Btn(iconId = Ic.CLOUD) {},
+        Btn(iconId = Ic.GRID) {}, Btn(iconId = Ic.MIC) {}, Btn(iconId = Ic.SLIDERS) {}
+    )
 
     /** The always-visible pill. What it shows when collapsed depends on the "idle content" setting. */
-    fun idle(
-        ctx: Context, st: Style, torchOn: Boolean,
-        onTorch: () -> Unit, onTimer: () -> Unit, onSettings: () -> Unit,
-        onCapture: (() -> Unit)? = null
-    ): Item {
+    fun idle(ctx: Context, st: Style, buttons: List<Btn>): Item {
         val now = Date()
         val time = android.text.format.DateFormat.getTimeFormat(ctx).format(now)
         val shortDate = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(now)
         val longDate = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now)
-        val level = batteryLevel(ctx)
-        val bolt = if (isCharging(ctx)) "⚡" else ""
+        val b = BatteryMonitor.read(ctx)
+        val bolt = if (b.charging) "⚡" else ""
         val compact = when (st.idleContent) {
             1 -> time
-            2 -> "$bolt$level%"
+            2 -> "$bolt${b.level}%"
             3 -> shortDate
             else -> ""
         }
-        val btns = ArrayList<Btn>()
-        btns.add(Btn(if (torchOn) "Torch off" else "Torch") { onTorch() })
-        btns.add(Btn("Timer") { onTimer() })
-        if (onCapture != null) btns.add(Btn("Capture") { onCapture() })
-        btns.add(Btn("Settings") { onSettings() })
         return Item(
-            Kind.IDLE, time, "$longDate · $bolt$level%",
-            compact = compact, progress = level / 100f,
-            buttons = btns
+            Kind.IDLE, time, "$longDate · $bolt${b.level}%",
+            key = "idle",
+            compact = compact, progress = b.level / 100f,
+            buttons = buttons
         )
     }
 }

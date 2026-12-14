@@ -42,7 +42,7 @@ class Pal(val dark: Boolean) {
 class ThemeTile(
     ctx: Context, private val pal: Pal, private val name: String,
     private val bg1: Int, private val bg2: Int, private val accent: Int, private val textColor: Int,
-    var chosen: Boolean, private val custom: Boolean
+    var selected: Boolean, private val custom: Boolean
 ) : View(ctx) {
     private val d = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -82,14 +82,14 @@ class ThemeTile(
             c.drawRoundRect(r, 1.5f * d, 1.5f * d, p)
         }
         // name
-        p.color = if (chosen) pal.accent else pal.sub
+        p.color = if (selected) pal.accent else pal.sub
         p.textAlign = Paint.Align.CENTER
         p.textSize = 11f * d
-        p.typeface = if (chosen) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        p.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         c.drawText(name, w / 2f, h - 5f * d, p)
         p.textAlign = Paint.Align.LEFT
         // selection ring
-        if (chosen) {
+        if (selected) {
             p.style = Paint.Style.STROKE
             p.strokeWidth = 2.5f * d
             p.color = pal.accent
@@ -206,7 +206,7 @@ class Ui(val act: Activity, val prefs: SharedPreferences, val onChange: () -> Un
             setOnClickListener { onClick() }
         }
 
-    fun segmented(parent: ViewGroup, options: List<String>, chosen: Int, onSelect: (Int) -> Unit): LinearLayout {
+    fun segmented(parent: ViewGroup, options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(pal.chip, 11f)
@@ -237,7 +237,7 @@ class Ui(val act: Activity, val prefs: SharedPreferences, val onChange: () -> Un
             cells.add(t)
             row.addView(t, lp(0, WRAP, 1f))
         }
-        paint(chosen)
+        paint(selected)
         parent.addView(row, lp(MATCH, WRAP).apply {
             leftMargin = dp(16)
             rightMargin = dp(16)

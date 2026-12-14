@@ -15,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.HapticFeedbackConstants
@@ -22,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import kotlin.math.abs
@@ -70,10 +72,24 @@ class IslandView(ctx: Context) : View(ctx) {
     /** Called with the size (in px) the overlay window should have. */
     var sizeCb: ((Int, Int) -> Unit)? = null
     var onToggle: ((Boolean) -> Unit)? = null
-    var onDismiss: (() -> Unit)? = null
-    var onLong: (() -> Unit)? = null
     var onSwap: (() -> Unit)? = null
-    var onSwipeDown: (() -> Unit)? = null
+
+    /** A gesture happened on the collapsed island. The id is one of G.TAP, G.DOUBLE, ... */
+    var onGesture: ((Int) -> Unit)? = null
+
+    /** Drag-to-move: total finger movement in pixels since the drag started. */
+    var onDrag: ((Float, Float) -> Unit)? = null
+    var onDragEnd: (() -> Unit)? = null
+    private var dragging = false
+
+    /** Called by the owner when the Move action starts: the rest of the touch moves the island. */
+    fun startDrag() {
+        dragging = true
+        if (style.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    private val reduce: Boolean
+        get() = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
     private var curW = 0f
     private var curH = 0f
@@ -141,12 +157,15 @@ class IslandView(ctx: Context) : View(ctx) {
     // ---- sizing -------------------------------------------------------------------------
 
     /** Width the collapsed content needs: icon + text + the little accessory on the right. */
+    private fun iconSize(h: Float): Float =
+        (min(26f * d, h - 8f * d) * style.iconPct / 100f).coerceIn(8f * d, max(8f * d, h - 4f * d))
+
     private fun fitW(i: Item): Float {
         val label = i.compact ?: i.title
         val h = compactH(i)
-        val key = "$label|$h|${style.textPct}|${i.badge > 1}|${i.playing}"
+        val key = "$label|$h|${style.textPct}|${style.iconPct}|${i.badge > 1}|${i.playing}"
         if (key == fitKey) return fitVal
-        val s = min(26f * d, h - 8f * d).coerceAtLeast(8f * d)
+        val s = iconSize(h)
         val pad = max(4f * d, (h - s) / 2f)
         tp.typeface = Typeface.DEFAULT_BOLD
         tp.textSize = 13f * sp
@@ -174,7 +193,9 @@ class IslandView(ctx: Context) : View(ctx) {
 
     private fun expH(i: Item): Float {
         var h = 80f
-        if (i.progress >= 0f || i.progressFn != null) h += 28f
+        if (i.detail.isNotEmpty()) h += 18f
+        if (i.kind == Kind.MEDIA && i.playing && !style.eco) h += 22f
+        if (i.progress >= 0f || i.progressFn != null) h += if (i.durationMs > 0) 42f else 28f
         if (i.buttons.isNotEmpty()) h += 54f
         return h * d * style.eHPct / 100f
     }
@@ -189,17 +210,45 @@ class IslandView(ctx: Context) : View(ctx) {
     // ---- state changes ------------------------------------------------------------------
 
     private fun dur(base: Long): Long =
-        (base * when (style.animSpeed) {
+        if (reduce) 0L else (base * when (style.animSpeed) {
             0 -> 1.7f
             2 -> 0.6f
             else -> 1f
         }).toLong()
 
-    private fun interp(): TimeInterpolator =
-        if (style.bouncy) OvershootInterpolator(0.9f) else PathInterpolator(0.2f, 0f, 0f, 1f)
+    private class Elastic : TimeInterpolator {
+        override fun getInterpolation(t: Float): Float {
+            if (t <= 0f || t >= 1f) return t
+            return (Math.pow(2.0, -10.0 * t) * sin((t * 10.0 - 0.75) * (2.0 * Math.PI / 3.0)) + 1.0).toFloat()
+        }
+    }
+
+    private fun interp(): TimeInterpolator = when (style.animStyle) {
+        1 -> PathInterpolator(0.2f, 0f, 0f, 1f)
+        2 -> LinearInterpolator()
+        3 -> Elastic()
+        else -> OvershootInterpolator(0.9f)
+    }
+
+    /** Arrival animation for a new activity: a quick pop (or a fade in the Fade style). */
+    private fun arrive() {
+        if (reduce) return
+        pivotX = width / 2f
+        pivotY = 0f
+        animate().cancel()
+        if (style.animStyle == 2) {
+            alpha = 0.35f
+            animate().alpha(1f).setDuration(220L).start()
+        } else if (style.pulse) {
+            scaleX = 0.93f
+            scaleY = 0.93f
+            animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(2.2f)).start()
+        }
+    }
 
     fun bind(i: Item, second: Item? = null) {
         val first = item == null
+        val changed = !first && (item?.key != i.key || item?.kind != i.kind)
         item = i
         secondary = if (style.split && !style.notch) second else null
         if (first) {
@@ -215,6 +264,7 @@ class IslandView(ctx: Context) : View(ctx) {
         animateBubble()
         notifySize()
         invalidate()
+        if (changed) arrive()
     }
 
     fun setExpanded(v: Boolean) {
@@ -306,15 +356,21 @@ class IslandView(ctx: Context) : View(ctx) {
 
     private var downX = 0f
     private var downY = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var pressed = false
     private var consumed = false
+    private var lastTap = 0L
+
+    private val singleTap = Runnable { onGesture?.invoke(G.TAP) }
 
     private val longRun = Runnable {
         if (pressed && !consumed) {
             consumed = true
             setPress(false)
+            removeCallbacks(singleTap)
             if (style.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            onLong?.invoke()
+            onGesture?.invoke(G.LONG)
         }
     }
 
@@ -337,7 +393,9 @@ class IslandView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val slop = 14f * d
+        // Sensitivity: 100 % is normal. Higher means shorter swipes are enough.
+        val k = 100f / style.sens.coerceIn(40f, 200f)
+        val slop = 14f * d * k
         when (e.actionMasked) {
             MotionEvent.ACTION_OUTSIDE -> {
                 if (expanded) onToggle?.invoke(false)
@@ -346,6 +404,8 @@ class IslandView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x
                 downY = e.y
+                downRawX = e.rawX
+                downRawY = e.rawY
                 pressed = true
                 consumed = false
                 setPress(true)
@@ -353,19 +413,23 @@ class IslandView(ctx: Context) : View(ctx) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (dragging) {
+                    onDrag?.invoke(e.rawX - downRawX, e.rawY - downRawY)
+                    return true
+                }
                 if (!pressed || consumed) return true
                 val dx = e.x - downX
                 val dy = e.y - downY
                 if (abs(dx) > slop || abs(dy) > slop) removeCallbacks(longRun)
-                if (dy < -24f * d && abs(dy) > abs(dx)) {
+                if (dy < -24f * d * k && abs(dy) > abs(dx)) {
                     finishGesture()
-                    if (expanded) onToggle?.invoke(false) else onDismiss?.invoke()
-                } else if (dy > 24f * d && abs(dy) > abs(dx)) {
+                    if (expanded) onToggle?.invoke(false) else onGesture?.invoke(G.UP)
+                } else if (dy > 24f * d * k && abs(dy) > abs(dx)) {
                     finishGesture()
-                    if (!expanded) onSwipeDown?.invoke()
-                } else if (abs(dx) > 32f * d && abs(dx) > abs(dy)) {
+                    if (!expanded) onGesture?.invoke(G.DOWN)
+                } else if (abs(dx) > 32f * d * k && abs(dx) > abs(dy)) {
                     finishGesture()
-                    if (!expanded) onSwap?.invoke()
+                    if (!expanded) onGesture?.invoke(if (dx < 0) G.LEFT else G.RIGHT)
                 }
                 return true
             }
@@ -374,6 +438,11 @@ class IslandView(ctx: Context) : View(ctx) {
                 val wasPressed = pressed
                 pressed = false
                 setPress(false)
+                if (dragging) {
+                    dragging = false
+                    onDragEnd?.invoke()
+                    return true
+                }
                 if (wasPressed && !consumed) {
                     val dx = e.x - downX
                     val dy = e.y - downY
@@ -385,6 +454,10 @@ class IslandView(ctx: Context) : View(ctx) {
                 removeCallbacks(longRun)
                 pressed = false
                 setPress(false)
+                if (dragging) {
+                    dragging = false
+                    onDragEnd?.invoke()
+                }
                 return true
             }
         }
@@ -399,7 +472,19 @@ class IslandView(ctx: Context) : View(ctx) {
                 onSwap?.invoke() // tap the bubble: it becomes the main activity
                 return
             }
-            if (style.tapOpens && i.onOpen != null) i.onOpen.invoke() else onToggle?.invoke(true)
+            if (style.gestures[G.DOUBLE] == Act.NONE) {
+                onGesture?.invoke(G.TAP) // no double tap set: react at once, no waiting
+            } else {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastTap < 280L) {
+                    lastTap = 0L
+                    removeCallbacks(singleTap)
+                    onGesture?.invoke(G.DOUBLE)
+                } else {
+                    lastTap = now
+                    postDelayed(singleTap, 260L)
+                }
+            }
             return
         }
         if (x < 0f || x > curW || rawY > curH + 4f * d) {
@@ -480,12 +565,27 @@ class IslandView(ctx: Context) : View(ctx) {
         c.save()
         c.translate(ox(), 0f)
 
+        if (st.shadow > 0f) {
+            p.style = Paint.Style.STROKE
+            for (k in 1..3) {
+                p.strokeWidth = k * 3f * d
+                p.color = Color.argb((st.shadow * 0.8f / (k + 1)).toInt().coerceIn(0, 255), 0, 0, 0)
+                c.drawPath(path, p)
+            }
+            p.style = Paint.Style.FILL
+        }
+
         fillBackground(0f, 0f, w, h) { c.drawPath(path, p) }
 
-        if (st.border > 0f) {
+        val edgeW = if (st.border > 0f) st.border else th.edgeDp
+        if (edgeW > 0f) {
             p.style = Paint.Style.STROKE
-            p.strokeWidth = st.border * d * 2f
-            p.color = alphaOf(th.text, 0.35f)
+            p.strokeWidth = edgeW * d * 2f
+            p.color = when {
+                st.borderColor != 0 -> st.borderColor
+                th.edge != 0 -> th.edge
+                else -> alphaOf(th.text, 0.35f)
+            }
             c.save()
             c.clipPath(path)
             c.drawPath(path, p)
@@ -500,12 +600,32 @@ class IslandView(ctx: Context) : View(ctx) {
         val ca = (1f - t * 2.2f).coerceIn(0f, 1f)
         if (ca > 0f) drawCompact(c, i, bw, h, ca)
         val ea = ((t - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        // Album artwork as a soft background while the music card is open.
+        val art = i.icon
+        if (ea > 0f && i.kind == Kind.MEDIA && art != null) {
+            r2.set(0f, 0f, bw, h)
+            p.alpha = (255 * 0.22f * ea).toInt()
+            c.drawBitmap(art, null, r2, p)
+            p.alpha = 255
+        }
         if (ea > 0f) drawExpanded(c, i, bw, ea) else hits.clear()
         c.restore()
 
         if (bubT > 0.02f && secondary != null) drawBubble(c, i)
         c.restore()
+
+        // Gentle animation for recording and charging only, and never when eco mode is on.
+        if (!st.eco && isShown && (i.kind == Kind.RECORDING || (i.kind == Kind.CHARGE && i.playing))) {
+            postInvalidateDelayed(90)
+        }
     }
+
+    private fun accentFor(i: Item): Int = if (i.accent != 0) i.accent else accentOf(i.kind)
+
+    private fun pulseScale(i: Item): Float =
+        if (!style.eco && (i.kind == Kind.RECORDING || (i.kind == Kind.CHARGE && i.playing)))
+            0.92f + 0.08f * sin(SystemClock.uptimeMillis() / 220.0).toFloat()
+        else 1f
 
     /** The split bubble: a second ongoing activity as a small circle with a progress ring. */
     private fun drawBubble(c: Canvas, i: Item) {
@@ -527,7 +647,7 @@ class IslandView(ctx: Context) : View(ctx) {
             r2.set(cx - rr + 3f * d, cy - rr + 3f * d, cx + rr - 3f * d, cy + rr - 3f * d)
             p.color = alphaOf(th.track, a)
             c.drawArc(r2, 0f, 360f, false, p)
-            p.color = alphaOf(accentOf(s.kind), a)
+            p.color = alphaOf(accentFor(s), a)
             c.drawArc(r2, -90f, 360f * frac.coerceIn(0f, 1f), false, p)
             p.style = Paint.Style.FILL
         }
@@ -560,7 +680,7 @@ class IslandView(ctx: Context) : View(ctx) {
             return
         }
 
-        val s = min(26f * d, h - 8f * d).coerceAtLeast(8f * d)
+        val s = iconSize(h)
         val pad = max(4f * d, (h - s) / 2f)
         drawIcon(c, i, pad, (h - s) / 2f, s, a)
 
@@ -578,7 +698,7 @@ class IslandView(ctx: Context) : View(ctx) {
         val fm = tp.fontMetrics
         c.drawText(label, tx, h / 2f - (fm.ascent + fm.descent) / 2f, tp)
 
-        if (eq) {
+        if (eq && !style.eco) {
             val bw = 3.5f * d
             var x = w - pad - 18f * d
             p.color = alphaOf(accentOf(Kind.MEDIA), a)
@@ -610,8 +730,8 @@ class IslandView(ctx: Context) : View(ctx) {
     private fun drawExpanded(c: Canvas, i: Item, w: Float, a: Float) {
         val th = style.theme
         val pad = 16f * d
-        val s = 48f * d
-        drawIcon(c, i, pad, pad, s, a)
+        val s = (48f * d * style.iconPct / 100f).coerceIn(32f * d, 64f * d)
+        drawIcon(c, i, pad, pad + (48f * d - s) / 2f, s, a)
 
         val badge = i.badge > 1
         val tx = pad + s + 12f * d
@@ -633,7 +753,32 @@ class IslandView(ctx: Context) : View(ctx) {
         }
         if (badge) drawBadge(c, i.badge, w - pad - 9f * d, pad + 12f * d, a)
 
-        var y = pad + s
+        var y = pad + 48f * d
+        if (i.detail.isNotEmpty()) {
+            tp.typeface = Typeface.DEFAULT
+            tp.textSize = 12f * sp
+            tp.color = alphaOf(th.sub, a)
+            c.drawText(TextUtils.ellipsize(i.detail, tp, (w - 2f * pad).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(), pad, y + 12f * d, tp)
+            y += 18f * d
+        }
+
+        if (i.fx == 1 && !style.eco) drawRain(c, w, curH, a, accentFor(i))
+
+        if (i.kind == Kind.MEDIA && i.playing && !style.eco) {
+            val now = SystemClock.uptimeMillis() / 180.0
+            val n = ((w - 2f * pad) / (6f * d)).toInt().coerceAtLeast(1)
+            p.color = alphaOf(accentFor(i), a * 0.85f)
+            for (k in 0 until n) {
+                val v = 0.5f + 0.5f * sin(now + k * 0.55).toFloat() * (0.6f + 0.4f * sin(now * 0.7 + k * 1.3).toFloat())
+                val bh = (3f + 15f * v.coerceIn(0f, 1f)) * d
+                val bx = pad + k * 6f * d
+                r2.set(bx, y + 18f * d - bh, bx + 3.5f * d, y + 18f * d)
+                c.drawRoundRect(r2, 1.7f * d, 1.7f * d, p)
+            }
+            y += 22f * d
+            if (a > 0.99f) postInvalidateDelayed(90)
+        }
+
         if (i.progress >= 0f || i.progressFn != null) {
             val frac = (i.progressFn?.invoke() ?: i.progress).coerceIn(0f, 1f)
             val by = y + 14f * d
@@ -641,9 +786,24 @@ class IslandView(ctx: Context) : View(ctx) {
             p.color = alphaOf(th.track, a)
             c.drawRoundRect(r2, 2f * d, 2f * d, p)
             r2.right = pad + (w - 2f * pad) * frac
-            p.color = alphaOf(if (i.kind == Kind.MEDIA) th.text else accentOf(i.kind), a)
+            var fill = if (i.kind == Kind.MEDIA) th.text else accentFor(i)
+            if (i.kind == Kind.CHARGE && i.playing && !style.eco) {
+                fill = alphaOf(fill, 0.7f + 0.3f * sin(SystemClock.uptimeMillis() / 260.0).toFloat())
+            }
+            p.color = alphaOf(fill, a)
             c.drawRoundRect(r2, 2f * d, 2f * d, p)
             y += 28f * d
+            if (i.durationMs > 0) {
+                tp.typeface = Typeface.DEFAULT
+                tp.textSize = 11f * sp
+                tp.color = alphaOf(th.sub, a)
+                tp.textAlign = Paint.Align.LEFT
+                c.drawText(Parse.fmtDuration((frac * i.durationMs).toLong(), false), pad, y + 4f * d, tp)
+                tp.textAlign = Paint.Align.RIGHT
+                c.drawText(Parse.fmtDuration(i.durationMs, false), w - pad, y + 4f * d, tp)
+                tp.textAlign = Paint.Align.LEFT
+                y += 14f * d
+            }
         }
 
         hits.clear()
@@ -659,7 +819,20 @@ class IslandView(ctx: Context) : View(ctx) {
                 p.color = alphaOf(if (b.color == 0) th.btn else b.color, a)
                 c.drawRoundRect(rect, bh / 2f, bh / 2f, p)
                 val fg = if (b.color == 0) th.text else Color.WHITE
-                if (b.glyph == Glyph.NONE) {
+                if (b.iconId >= 0) {
+                    Icons.draw(c, b.iconId, rect.centerX(), rect.centerY(), 20f * d, alphaOf(fg, a))
+                } else if (b.icon != null) {
+                    val q = min(bh - 12f * d, bw - 8f * d)
+                    r2.set(rect.centerX() - q / 2f, rect.centerY() - q / 2f, rect.centerX() + q / 2f, rect.centerY() + q / 2f)
+                    c.save()
+                    path2.reset()
+                    path2.addRoundRect(r2, q * 0.25f, q * 0.25f, Path.Direction.CW)
+                    c.clipPath(path2)
+                    p.alpha = (255 * a).toInt()
+                    c.drawBitmap(b.icon, null, r2, p)
+                    p.alpha = 255
+                    c.restore()
+                } else if (b.glyph == Glyph.NONE) {
                     tp.typeface = Typeface.DEFAULT_BOLD
                     tp.textSize = 14f * sp
                     tp.color = alphaOf(fg, a)
@@ -692,9 +865,10 @@ class IslandView(ctx: Context) : View(ctx) {
             p.alpha = 255
             c.restore()
         } else {
-            p.color = alphaOf(accentOf(i.kind), a)
-            c.drawCircle(x + s / 2f, y + s / 2f, s / 2f, p)
-            Icons.draw(c, kindIcon(i.kind), x + s / 2f, y + s / 2f, s * 0.56f, alphaOf(Color.WHITE, a))
+            val ps = pulseScale(i)
+            p.color = alphaOf(accentFor(i), a)
+            c.drawCircle(x + s / 2f, y + s / 2f, s / 2f * ps, p)
+            Icons.draw(c, if (i.iconId >= 0) i.iconId else kindIcon(i.kind), x + s / 2f, y + s / 2f, s * 0.56f, alphaOf(Color.WHITE, a))
         }
     }
 
@@ -733,6 +907,20 @@ class IslandView(ctx: Context) : View(ctx) {
         c.drawPath(path2, p)
     }
 
+    private fun drawRain(c: Canvas, w: Float, h: Float, a: Float, col: Int) {
+        val now = SystemClock.uptimeMillis() / 9L
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.5f * d
+        p.color = alphaOf(col, a * 0.35f)
+        for (k in 0 until 14) {
+            val x = (k * 37L * d.toLong().coerceAtLeast(1L)) % w.toLong().coerceAtLeast(1L)
+            val y = ((now + k * 53L) % h.toLong().coerceAtLeast(1L)).toFloat()
+            c.drawLine(x.toFloat(), y, x.toFloat() - 3f * d, y + 9f * d, p)
+        }
+        p.style = Paint.Style.FILL
+        if (a > 0.99f) postInvalidateDelayed(66)
+    }
+
     private fun kindColor(k: Kind): Int = when (k) {
         Kind.IDLE -> 0xFF636366.toInt()
         Kind.CALL -> 0xFF30D158.toInt()
@@ -743,6 +931,14 @@ class IslandView(ctx: Context) : View(ctx) {
         Kind.CHARGE -> 0xFF30D158.toInt()
         Kind.LIVE -> 0xFF5E5CE6.toInt()
         Kind.VOLUME -> 0xFF64D2FF.toInt()
+        Kind.PAYMENT -> 0xFF30D158.toInt()
+        Kind.RECORDING -> 0xFFFF453A.toInt()
+        Kind.WEATHER -> 0xFF64A0FF.toInt()
+        Kind.CLIPBOARD -> 0xFF8E8E93.toInt()
+        Kind.FOCUS -> 0xFF5E5CE6.toInt()
+        Kind.LAUNCHER -> 0xFF0A84FF.toInt()
+        Kind.NAV -> 0xFF30B0C7.toInt()
+        Kind.VOICE -> 0xFFFF9F0A.toInt()
     }
 
     private fun kindIcon(k: Kind): Int = when (k) {
@@ -755,5 +951,13 @@ class IslandView(ctx: Context) : View(ctx) {
         Kind.CHARGE -> Ic.BOLT
         Kind.LIVE -> Ic.PIN
         Kind.VOLUME -> Ic.VOLUME
+        Kind.PAYMENT -> Ic.WALLET
+        Kind.RECORDING -> Ic.REC
+        Kind.WEATHER -> Ic.CLOUD
+        Kind.CLIPBOARD -> Ic.CLIP
+        Kind.FOCUS -> Ic.FOCUS
+        Kind.LAUNCHER -> Ic.GRID
+        Kind.NAV -> Ic.NAV
+        Kind.VOICE -> Ic.MIC
     }
 }

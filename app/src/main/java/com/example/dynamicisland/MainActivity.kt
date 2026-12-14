@@ -41,7 +41,7 @@ class MainActivity : Activity() {
     private lateinit var statusDot: View
     private lateinit var masterSwitch: Switch
 
-    private val pages = arrayOfNulls<View>(5)
+    private val pages = arrayOfNulls<View>(6)
     private var tab = 0
     private var previewKind = 0
     private var previewSwap = false
@@ -254,6 +254,16 @@ class MainActivity : Activity() {
             previewSwap = !previewSwap
             refreshPreview()
         }
+        // The preview reacts like the real island: tap opens it, a sideways swipe swaps the split bubble.
+        island.onGesture = { g ->
+            when (g) {
+                G.TAP -> island.setExpanded(!island.expanded)
+                G.LEFT, G.RIGHT -> {
+                    previewSwap = !previewSwap
+                    refreshPreview()
+                }
+            }
+        }
         previewBox.addView(island, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
 
         previewWrap.addView(previewBox, ui.lp(MATCH, ui.dp(150)).apply {
@@ -311,7 +321,7 @@ class MainActivity : Activity() {
             lp.topMargin = if (st.notch) 0 else ui.dp(min(st.y.toInt(), 24) + 4)
             island.layoutParams = lp
         }
-        val idle = Demo.idle(this, st, false, {}, {}, {}, null)
+        val idle = Demo.idle(this, st, Demo.previewButtons())
         when (previewKind) {
             0 -> island.bind(idle)
             1 -> island.bind(Demo.notif())
@@ -325,8 +335,8 @@ class MainActivity : Activity() {
 
     private fun buildNav(): View {
         val pal = ui.pal
-        val labels = listOf("Home", "Style", "Behavior", "Apps", "More")
-        val icons = listOf(Ic.HOME, Ic.PALETTE, Ic.TOGGLES, Ic.GRID, Ic.DOTS)
+        val labels = listOf("Home", "Style", "Behavior", "Modules", "Apps", "More")
+        val icons = listOf(Ic.HOME, Ic.PALETTE, Ic.TOGGLES, Ic.STAR, Ic.GRID, Ic.DOTS)
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(pal.card)
@@ -380,7 +390,8 @@ class MainActivity : Activity() {
         0 -> scroller { homePage(it) }
         1 -> scroller { stylePage(it) }
         2 -> scroller { behaviorPage(it) }
-        3 -> appsPage()
+        3 -> scroller { ModulesPage(this, ui, prefs) { rebuild(3) }.build(it) }
+        4 -> appsPage()
         else -> scroller { morePage(it) }
     }
 
@@ -416,6 +427,18 @@ class MainActivity : Activity() {
             if (ok) "Guide" else "Fix", if (ok) pal.sub else pal.warn
         ) { showWelcome() }
 
+        ui.header(p, "Active features")
+        val cf = ui.card(p)
+        val on = ArrayList<String>()
+        fun f(name: String, key: String, def: Boolean) { if (prefs.getBoolean(key, def)) on.add(name) }
+        f("Notifications", "fn", true); f("Calls", "fc", true); f("Music", "fm", true); f("Charging", "fch", true)
+        f("Navigation", "mNav", true); f("Payments", "mPay", true); f("Recording", "mRec", true)
+        f("Weather", "w_on", false); f("Clipboard", "clip_on", false); f("Edge lighting", "edge_on", false)
+        f("Quiet hours", "qh", false); f("Volume", "hud", false); f("Launcher", "mLaunch", true); f("Voice", "mVoice", true)
+        if (prefs.getBoolean("f_sched", false)) on.add("Focus schedule")
+        ui.note(cf, if (on.isEmpty()) "Nothing is turned on." else on.joinToString("  \u00B7  "))
+        ui.linkRow(cf, Ic.STAR, 0xFFFFD60A.toInt(), "Manage modules", "Timers, weather, focus, voice and more") { selectTab(3) }
+
         ui.header(p, "Shape")
         val c1 = ui.card(p)
         ui.segmented(c1, listOf("Dynamic Island", "Notch"), if (prefs.getBoolean("notch", false)) 1 else 0) { sel ->
@@ -435,7 +458,10 @@ class MainActivity : Activity() {
             ui.actionTile(Ic.MUSIC, 0xFFFF375F.toInt(), "Music") { demo(2) },
             ui.actionTile(Ic.BOLT, 0xFF30D158.toInt(), "Charging") { demo(3) },
             ui.actionTile(Ic.TIMER, 0xFFFF9F0A.toInt(), "Timer") { demo(4) },
-            ui.actionTile(Ic.SPLIT, 0xFF5E5CE6.toInt(), "Split") { demo(5) }
+            ui.actionTile(Ic.SPLIT, 0xFF5E5CE6.toInt(), "Split") { demo(5) },
+            ui.actionTile(Ic.WALLET, 0xFF30D158.toInt(), "Payment") { demo(6) },
+            ui.actionTile(Ic.REC, 0xFFFF453A.toInt(), "Recording") { demo(7) },
+            ui.actionTile(Ic.NAV, 0xFF30B0C7.toInt(), "Navigation") { demo(8) }
         ))
         ui.note(c2, "These play on your real screen. The preview above shows how it will look.")
 
@@ -515,7 +541,11 @@ class MainActivity : Activity() {
         ui.sliderRow(c3, "Opacity", "op", 40, 100, " %", 100)
         ui.sliderRow(c3, "Outline", "bd", 0, 3, " dp", 0)
         ui.choiceRow(c3, "Animation speed", listOf("Slow", "Normal", "Fast"), "as", 1)
-        ui.choiceRow(c3, "Animation style", listOf("Bouncy", "Smooth"), "ast", 0)
+        ui.choiceRow(c3, "Animation style", listOf("Spring", "Smooth", "Fade", "Elastic"), "ast", 0)
+        ui.switchRow(c3, Ic.BELL, 0xFFFF9F0A.toInt(), "Arrival pop", "A small pulse when something new arrives", "pulse", true)
+        ui.sliderRow(c3, "Icon size", "isz", 60, 140, " %", 100)
+        ui.sliderRow(c3, "Shadow", "sh", 0, 100, " %", 30)
+        ui.colorRow(c3, "Outline colour", "bdc", 0, "Auto") { refreshPreview(); rebuild(1) }
         ui.switchRow(c3, Ic.PHONE, 0xFF8E8E93.toInt(), "Haptic feedback", "A tiny buzz when it opens", "hp", true)
 
         ui.header(p, "Reset")
@@ -575,9 +605,27 @@ class MainActivity : Activity() {
 
         ui.header(p, "Gestures")
         val c4 = ui.card(p)
-        ui.choiceRow(c4, "Tap on a notification", listOf("Open island", "Open the app"), "to", 0)
-        ui.choiceRow(c4, "Press and hold", listOf("Dismiss", "Open settings"), "ls", 0)
-        ui.switchRow(c4, Ic.CHEVRON, 0xFF0A84FF.toInt(), "Swipe down for notification panel", "Needs the accessibility option", "sd", true)
+        val cur = Style.load(this).gestures
+        for (k in G.KEYS.indices) {
+            ui.linkRow(c4, -1, 0, G.NAMES[k], null, Act.NAMES[cur[k].coerceIn(0, Act.NAMES.size - 1)]) {
+                ui.dialog().setTitle(G.NAMES[k])
+                    .setItems(Act.NAMES.toTypedArray()) { _, which ->
+                        prefs.edit().putInt(G.KEYS[k], which).apply()
+                        refreshPreview()
+                        rebuild(2)
+                    }.show()
+            }
+        }
+        ui.sliderRow(c4, "Gesture sensitivity", "sens", 50, 150, " %", 100)
+        ui.note(c4, "Double tap adds a short wait to single taps, so it is off until you pick an action. Swipes only work on the closed island. " +
+                "\"Move the island\" on long press lets you drag it, and it stays where you let go.")
+
+        ui.header(p, "Performance")
+        val cp = ui.card(p)
+        ui.switchRow(cp, Ic.BOLT, 0xFF30D158.toInt(), "Battery saver look", "Turns off waveforms, rain and glow animations", "eco", false)
+        ui.switchRow(cp, Ic.BELL, 0xFF8E8E93.toInt(), "Dismiss also clears the notification", "Swipe-dismiss removes it from the shade too", "clr", false)
+        ui.note(cp, "The island is removed while the screen is off, and it only runs a timer when a timer, call, recording or focus session needs it. " +
+                "Animations stop automatically if Android's animations are turned off.")
 
         ui.header(p, "Screen")
         val c5 = ui.card(p)
@@ -732,7 +780,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Close", null)
             .setNegativeButton("Clear") { _, _ ->
                 IslandService.instance?.clearHistory()
-                rebuild(4)
+                rebuild(5)
             }
             .show()
     }
@@ -800,7 +848,7 @@ class MainActivity : Activity() {
             val st = Style.load(this@MainActivity)
             hv.style = st
             when (heroIdx % 6) {
-                0 -> hv.bind(Demo.idle(this@MainActivity, st, false, {}, {}, {}, null))
+                0 -> hv.bind(Demo.idle(this@MainActivity, st, Demo.previewButtons()))
                 1 -> hv.bind(Demo.notif())
                 2 -> hv.bind(Demo.media())
                 3 -> hv.bind(Demo.timer(), Demo.media())

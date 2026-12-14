@@ -43,6 +43,18 @@ object Ic {
     const val REFRESH = 25
     const val TRASH = 26
     const val CAMERA = 27
+    const val WALLET = 28
+    const val MIC = 29
+    const val CLOUD = 30
+    const val NAV = 31
+    const val CLIP = 32
+    const val FOCUS = 33
+    const val REC = 34
+    const val STAR = 35
+    const val PLUS = 36
+    const val UP = 37
+    const val DOWN = 38
+    const val CLOSE = 39
 }
 
 /** Line icons on a 24 x 24 grid, drawn with Canvas. */
@@ -278,15 +290,61 @@ object Icons {
                 poly(c, false, 8f, 7f, 9.5f, 4f, 14.5f, 4f, 16f, 7f)
                 c.drawCircle(12f, 13.5f, 3.5f, p)
             }
+            Ic.WALLET -> {
+                box(c, 3f, 6f, 21f, 19f, 3f)
+                c.drawLine(3f, 10f, 21f, 10f, p)
+                dot(c, 17f, 14.5f, 1.3f)
+            }
+            Ic.MIC -> {
+                box(c, 9f, 3f, 15f, 13f, 3f)
+                r.set(5f, 6f, 19f, 18f)
+                c.drawArc(r, 0f, 180f, false, p)
+                c.drawLine(12f, 18f, 12f, 21f, p)
+                c.drawLine(8f, 21f, 16f, 21f, p)
+            }
+            Ic.CLOUD -> {
+                path.reset()
+                path.moveTo(7f, 18f)
+                path.cubicTo(3f, 18f, 2f, 12f, 7f, 11.5f)
+                path.cubicTo(7f, 7f, 14f, 6f, 15.5f, 10.5f)
+                path.cubicTo(20f, 10f, 22f, 17f, 17f, 18f)
+                path.close()
+                c.drawPath(path, p)
+            }
+            Ic.NAV -> poly(c, true, 12f, 2f, 20f, 21f, 12f, 17f, 4f, 21f)
+            Ic.CLIP -> {
+                box(c, 5f, 5f, 19f, 21f, 2.5f)
+                box(c, 9f, 3f, 15f, 7f, 1.5f)
+            }
+            Ic.FOCUS -> {
+                c.drawCircle(12f, 12f, 9f, p)
+                c.drawCircle(12f, 12f, 5f, p)
+                dot(c, 12f, 12f, 1.5f)
+            }
+            Ic.REC -> {
+                c.drawCircle(12f, 12f, 9f, p)
+                dot(c, 12f, 12f, 4f)
+            }
+            Ic.STAR -> poly(c, true, 12f, 2.5f, 14.8f, 9f, 21.5f, 9.3f, 16.3f, 13.6f, 18f, 20.5f, 12f, 16.8f, 6f, 20.5f, 7.7f, 13.6f, 2.5f, 9.3f, 9.2f, 9f)
+            Ic.PLUS -> {
+                c.drawLine(12f, 5f, 12f, 19f, p)
+                c.drawLine(5f, 12f, 19f, 12f, p)
+            }
+            Ic.UP -> poly(c, false, 6f, 15f, 12f, 9f, 18f, 15f)
+            Ic.DOWN -> poly(c, false, 6f, 9f, 12f, 15f, 18f, 9f)
+            Ic.CLOSE -> {
+                c.drawLine(6f, 6f, 18f, 18f, p)
+                c.drawLine(18f, 6f, 6f, 18f, p)
+            }
         }
         c.restore()
     }
 }
 
 /** A single icon in one colour. */
-class IconView(ctx: Context, var iconId: Int, var color: Int) : View(ctx) {
+class IconView(ctx: Context, var id: Int, var color: Int) : View(ctx) {
     override fun onDraw(c: Canvas) {
-        Icons.draw(c, iconId, width / 2f, height / 2f, min(width, height) * 0.9f, color)
+        Icons.draw(c, id, width / 2f, height / 2f, min(width, height) * 0.9f, color)
     }
 }
 

@@ -3,8 +3,16 @@
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Needed to read other apps' names/icons, list them in the Apps tab and open them from the island. -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Only used by the optional weather module (Open-Meteo), and only when you turn it on. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Lets the app see apps that have a launcher icon (Apps tab, launcher, "open Spotify"). No broad package access. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -29,6 +37,19 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.DeviceDefault.Light.Dialog" />
+
+        <!-- Voice commands: opens Android's own speech window, so the microphone use is always visible. -->
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Receives the few alarms the app sets: timer end, focus session, hourly rain check. -->
+        <receiver
+            android:name=".ActionReceiver"
+            android:exported="false" />
 
         <!-- The system keeps this bound once notification access is granted. It is the brain of the island. -->
         <service

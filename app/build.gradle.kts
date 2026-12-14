@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.dynamicisland"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
     }
 
     buildTypes {
@@ -33,4 +33,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    // Only used by `gradle test` (the pure-logic tests in src/test). Not part of the app.
+    testImplementation("junit:junit:4.13.2")
 }

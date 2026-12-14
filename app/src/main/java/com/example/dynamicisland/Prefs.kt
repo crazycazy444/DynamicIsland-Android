@@ -21,21 +21,31 @@ fun luminance(c: Int): Float =
     (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
 
 /** accent == 0 means each kind of content keeps its own colour. */
-class Theme(val name: String, val bg1: Int, val bg2: Int, val text: Int, val accent: Int) {
+class Theme(
+    val name: String, val bg1: Int, val bg2: Int, val text: Int, val accent: Int,
+    /** Outline the theme brings with it (used when the Outline slider is 0). */
+    val edge: Int = 0, val edgeDp: Float = 0f
+) {
     val sub: Int get() = alphaOf(text, 0.62f)
     val btn: Int get() = blend(bg1, text, 0.16f)
     val track: Int get() = blend(bg1, text, 0.25f)
 }
 
 val PRESET_THEMES: List<Theme> = listOf(
-    Theme("Classic", 0xFF000000.toInt(), 0xFF000000.toInt(), Color.WHITE, 0),
+    Theme("iPhone", 0xFF000000.toInt(), 0xFF000000.toInt(), Color.WHITE, 0),
     Theme("Graphite", 0xFF1C1C1E.toInt(), 0xFF1C1C1E.toInt(), Color.WHITE, 0),
     Theme("Midnight", 0xFF0B1026.toInt(), 0xFF1B2A5C.toInt(), Color.WHITE, 0xFF64A0FF.toInt()),
     Theme("Aurora", 0xFF1A0B3B.toInt(), 0xFF0B6B7A.toInt(), Color.WHITE, 0xFF5EEAD4.toInt()),
     Theme("Sunset", 0xFF3A0F1E.toInt(), 0xFF8A2D1F.toInt(), Color.WHITE, 0xFFFFB347.toInt()),
     Theme("Forest", 0xFF06210F.toInt(), 0xFF14532D.toInt(), Color.WHITE, 0xFF86EFAC.toInt()),
     Theme("Berry", 0xFF2A0A2E.toInt(), 0xFF7A1F5C.toInt(), Color.WHITE, 0xFFFF7AC6.toInt()),
-    Theme("Light", 0xFFF2F2F7.toInt(), 0xFFDCDCE6.toInt(), 0xFF111114.toInt(), 0)
+    Theme("Light", 0xFFF2F2F7.toInt(), 0xFFDCDCE6.toInt(), 0xFF111114.toInt(), 0),
+    Theme("Transparent", 0x66000000, 0x66000000, Color.WHITE, 0, 0x55FFFFFF, 1f),
+    Theme("Glass", 0x992A2A3A.toInt(), 0x99404060.toInt(), Color.WHITE, 0xFF9AD0FF.toInt(), 0x66FFFFFF, 1f),
+    Theme("Gradient", 0xFF7F00FF.toInt(), 0xFF00C6FF.toInt(), Color.WHITE, 0xFFFFFFFF.toInt()),
+    Theme("Neon", 0xFF05010F.toInt(), 0xFF120830.toInt(), 0xFFEFFFFF.toInt(), 0xFF39FF14.toInt(), 0xFF39FF14.toInt(), 1.5f),
+    Theme("AMOLED", 0xFF000000.toInt(), 0xFF000000.toInt(), Color.WHITE, 0xFF8AB4F8.toInt(), 0xFF2A2A2A.toInt(), 1f),
+    Theme("Material", 0xFF1F1B24.toInt(), 0xFF2B2433.toInt(), 0xFFE6E0E9.toInt(), 0xFFD0BCFF.toInt())
 )
 
 /** Default sizes. They differ between island and notch mode. Keys match the preference names. */
@@ -98,10 +108,26 @@ class Style(
     val qEnd: Int,
     val swipeDown: Boolean,
     val hideIn: Set<String>,
-    val blocked: Set<String>
+    val blocked: Set<String>,
+    val borderColor: Int,
+    val shadow: Float,
+    val iconPct: Float,
+    val sens: Float,
+    val animStyle: Int,
+    val pulse: Boolean,
+    val eco: Boolean,
+    val gestures: IntArray
 ) {
     companion object {
         fun load(ctx: Context): Style = from(Prefs.get(ctx))
+
+        /** Older versions stored tap / long-press choices under "to" and "ls". Honour them until the user picks again. */
+        private fun defaultGesture(p: SharedPreferences, k: Int): Int = when {
+            k == G.TAP && p.getInt("to", 0) == 1 -> Act.OPEN_APP
+            k == G.LONG && p.contains("ls") -> if (p.getInt("ls", 0) == 1) Act.SETTINGS else Act.DISMISS
+            k == G.DOWN && !p.getBoolean("sd", true) -> Act.NONE
+            else -> G.DEFAULTS[k]
+        }
 
         fun themeFrom(p: SharedPreferences): Theme {
             val idx = p.getInt("th", 0)
@@ -154,7 +180,15 @@ class Style(
                 qEnd = p.getInt("qe", 7 * 60),
                 swipeDown = p.getBoolean("sd", true),
                 hideIn = HashSet(p.getStringSet("hideIn", emptySet()) ?: emptySet()),
-                blocked = HashSet(p.getStringSet("blocked", emptySet()) ?: emptySet())
+                blocked = HashSet(p.getStringSet("blocked", emptySet()) ?: emptySet()),
+                borderColor = p.getInt("bdc", 0),
+                shadow = p.getInt("sh", 30).toFloat(),
+                iconPct = p.getInt("isz", 100).toFloat(),
+                sens = p.getInt("sens", 100).toFloat(),
+                animStyle = p.getInt("ast", 0),
+                pulse = p.getBoolean("pulse", true),
+                eco = p.getBoolean("eco", false),
+                gestures = IntArray(G.KEYS.size) { k -> p.getInt(G.KEYS[k], defaultGesture(p, k)) }
             )
         }
     }
