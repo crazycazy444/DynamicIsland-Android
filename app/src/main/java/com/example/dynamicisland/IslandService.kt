@@ -176,6 +176,7 @@ class IslandService : NotificationListenerService() {
 
     override fun onDestroy() {
         teardown()
+        Speaker.shutdown()
         super.onDestroy()
     }
 
@@ -668,10 +669,17 @@ class IslandService : NotificationListenerService() {
         val cur = flashItem
         if (cur == null) {
             showFlash(i, style.notifSec * 1000L)
-        } else if (cur.kind == Kind.NOTIF && i.pkg.isNotEmpty() && cur.pkg == i.pkg) {
+        } else if (cur.kind == Kind.NOTIF && i.pkg.isNotEmpty() && cur.pkg == i.pkg && prefs.getBoolean("grp", true)) {
             i.badge = cur.badge + 1
             showFlash(i, style.notifSec * 1000L)
         } else {
+            val dup = if (i.pkg.isNotEmpty() && prefs.getBoolean("grp", true)) {
+                queue.firstOrNull { it.kind == Kind.NOTIF && it.pkg == i.pkg }
+            } else null
+            if (dup != null) {
+                i.badge = dup.badge + 1
+                queue.remove(dup)
+            }
             queue.addLast(i)
             queue.sortByDescending { importance[it.key] ?: 3 }
             while (queue.size > 4) queue.removeLast()
@@ -875,6 +883,16 @@ class IslandService : NotificationListenerService() {
             return
         }
 
+        // Caller name and photo from your contacts, only if you allowed it and the notification shows a bare number.
+        var contactPhoto: Bitmap? = null
+        if (isCall && prefs.getBoolean("call_contacts", false)) {
+            val hit = Contacts.lookup(this, title)
+            if (hit != null) {
+                title = hit.name
+                contactPhoto = hit.photo
+            }
+        }
+
         val compact = when {
             title.isBlank() -> text
             text.isBlank() -> title
@@ -908,7 +926,7 @@ class IslandService : NotificationListenerService() {
             key = sbn.key,
             pkg = pkg,
             compact = comp,
-            icon = iconFor(n, pkg, !hide),
+            icon = contactPhoto ?: iconFor(n, pkg, !hide),
             buttons = buttons,
             autoExpand = newPersistent && !ongoingCall && buttons.isNotEmpty(),
             onOpen = open
@@ -1278,6 +1296,13 @@ class IslandService : NotificationListenerService() {
                     refreshIdle(true)
                     render()
                 }
+                "android.nfc.action.ADAPTER_STATE_CHANGED" -> {
+                    // 3 = on, 1 = off. A short note so you know tap-to-pay is ready (or not).
+                    when (intent.getIntExtra("android.nfc.extra.ADAPTER_STATE", 0)) {
+                        3 -> alert(Item(Kind.PAYMENT, "NFC is on", "Tap to pay is ready", key = "nfc", compact = "NFC on", iconId = Ic.WALLET), 3500)
+                        1 -> alert(Item(Kind.PAYMENT, "NFC is off", "Tap to pay will not work", key = "nfc", compact = "NFC off", iconId = Ic.WALLET), 3500)
+                    }
+                }
                 "android.media.VOLUME_CHANGED_ACTION" -> if (style.hud) onVolume(intent)
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> if (style.hud) onRinger()
                 else -> refreshIdle() // time tick, timezone
@@ -1286,7 +1311,7 @@ class IslandService : NotificationListenerService() {
     }
 
     private fun registerRx() {
-        val sig = "${style.hud}|${style.idleShow}|${style.fCharge}"
+        val sig = "${style.hud}|${style.idleShow}|${style.fCharge}|${prefs.getBoolean("mNfc", true)}"
         if (rxOn && sig == rxSig) return
         unregisterRx()
         rxSig = sig
@@ -1295,6 +1320,7 @@ class IslandService : NotificationListenerService() {
             addAction(Intent.ACTION_BATTERY_LOW)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            if (prefs.getBoolean("mNfc", true)) addAction("android.nfc.action.ADAPTER_STATE_CHANGED")
             if (style.hud) {
                 addAction("android.media.VOLUME_CHANGED_ACTION")
                 addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
@@ -1646,6 +1672,11 @@ class IslandService : NotificationListenerService() {
 
     private fun respond(title: String, sub: String = "") {
         alert(Item(Kind.VOICE, title, sub, key = "voice", compact = title), 5000)
+        speakIfOn(if (sub.isBlank()) title else "$title. $sub")
+    }
+
+    private fun speakIfOn(text: String) {
+        if (prefs.getBoolean("v_speak", false)) Speaker.speak(this, text)
     }
 
     fun runVoice(said: String) {
@@ -1665,7 +1696,11 @@ class IslandService : NotificationListenerService() {
                     respond("Could not find an app", name)
                 }
             }
-            is Parse.Cmd.Battery -> alert(chargeItem(BatteryMonitor.read(this)), 6000)
+            is Parse.Cmd.Battery -> {
+                val b = BatteryMonitor.read(this)
+                alert(chargeItem(b), 6000)
+                speakIfOn("Battery ${b.level} percent" + if (b.charging) ", charging" else "")
+            }
             is Parse.Cmd.Weather -> showWeather()
             is Parse.Cmd.StopwatchStart -> {
                 startStopwatch()

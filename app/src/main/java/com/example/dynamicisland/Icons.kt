@@ -342,9 +342,9 @@ object Icons {
 }
 
 /** A single icon in one colour. */
-class IconView(ctx: Context, var iconId: Int, var color: Int) : View(ctx) {
+class IconView(ctx: Context, var id: Int, var color: Int) : View(ctx) {
     override fun onDraw(c: Canvas) {
-        Icons.draw(c, iconId, width / 2f, height / 2f, min(width, height) * 0.9f, color)
+        Icons.draw(c, id, width / 2f, height / 2f, min(width, height) * 0.9f, color)
     }
 }
 

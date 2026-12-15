@@ -83,3 +83,32 @@ Change `applicationId`, sign with your own key, add a privacy policy URL, and co
 - Edge lighting and weather rain use simple canvas drawing, not photo-quality effects.
 - No Room or DataStore: settings use `SharedPreferences`, timers are saved as a small JSON string, history is in memory.
 - The module classes are plain Kotlin objects wired through `IslandService`, not a larger rewrite of the existing architecture.
+
+
+## Update 4.0b: layout fixes, new navigation, remaining features
+
+**Opened island layout.** Nothing is cut off any more. The "Opened height" slider used to scale the whole card while the
+content kept its size. Now the content is measured first: below 100 % the spacing tightens, above 100 % the extra room is
+shared top and bottom. Message text wraps to three lines, buttons share the row, show an icon plus label when there is room,
+shrink long labels before cutting them, and highlight while pressed. The opened card has a soft glow in the activity's
+colour and a hairline edge.
+
+**New app navigation.** Four tabs: Home, Style, Modules, Settings. Settings is a list of 15 sections (General, Island
+appearance, Notifications, Music, Battery, Timers, Gestures, Themes, Animations, Focus mode, Voice assistant, Edge lighting,
+Privacy, Permissions, Performance) plus Quick tools, Backup and About. Home has a status card, quick access tiles and a
+feature overview. App appearance (system, light, dark) and an accent colour are in Settings > General.
+
+**Added.**
+- Wave animation style (Settings > Animations).
+- Spoken replies to voice commands (Settings > Voice assistant). Uses Android text-to-speech, off by default.
+- Contact names and photos on calls (Settings > Privacy). Optional. Asks for the Contacts permission only when you turn it on.
+- NFC on/off alerts (Modules > Payments and NFC). Android has no general "NFC is being used" signal, so this shows when NFC is switched on or off.
+- Group notifications by app (Settings > Notifications). Press and hold an item in Recent notifications to mute that app.
+- Music: artwork background and waveform switches.
+
+**New permission.** `READ_CONTACTS`, runtime and optional. Nothing else changed.
+
+**Files changed or added since the first v4 zip:** `IslandView.kt`, `IslandService.kt`, `MainActivity.kt`, `ModulesPage.kt`, `Prefs.kt`,
+`Ui.kt`, `AndroidManifest.xml`, `README.md`, and new `Speaker.kt` and `Contacts.kt`.
+
+Still not compiled or run on a phone by the author. Send any build error and it will be fixed.

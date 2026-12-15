@@ -59,6 +59,22 @@ class ModulesPage(
         pkg
     }
 
+    /** One card on its own, so the Settings sections can reuse the same controls as the Modules tab. */
+    fun section(name: String, p: LinearLayout) {
+        when (name) {
+            "timers" -> timers(p)
+            "battery" -> battery(p)
+            "weather" -> weather(p)
+            "clipboard" -> clipboard(p)
+            "focus" -> focus(p)
+            "voice" -> voice(p)
+            "edge" -> edge(p)
+            "payments" -> payments(p)
+            "activities" -> activities(p)
+            "launcher" -> launcher(p)
+        }
+    }
+
     fun build(p: LinearLayout) {
         timers(p)
         battery(p)
@@ -344,6 +360,7 @@ class ModulesPage(
     private fun payments(p: LinearLayout) {
         val c = ui.card(p, "Payments and NFC")
         ui.switchRow(c, Ic.WALLET, 0xFF30D158.toInt(), "Payment pop-ups", "M-Pesa and wallet notifications", "mPay", true)
+        ui.switchRow(c, Ic.WALLET, 0xFF5E5CE6.toInt(), "NFC on and off alerts", "A short note when NFC is switched on or off", "mNfc", true)
         val (nfc, col) = nfcState()
         ui.linkRow(c, Ic.WALLET, 0xFF5E5CE6.toInt(), "NFC", "Tap to open NFC settings", nfc, col) {
             try {

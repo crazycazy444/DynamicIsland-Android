@@ -24,15 +24,14 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 
-/** App colours. Follows the phone's light/dark setting. */
-class Pal(val dark: Boolean) {
+/** App colours. Follows the phone's light/dark setting unless the person picks one. */
+class Pal(val dark: Boolean, val accent: Int = 0xFF0A84FF.toInt()) {
     val bg = if (dark) 0xFF000000.toInt() else 0xFFF2F2F7.toInt()
     val card = if (dark) 0xFF1C1C1E.toInt() else Color.WHITE
     val text = if (dark) 0xFFF2F2F7.toInt() else 0xFF111114.toInt()
     val sub = if (dark) 0xFF8E8E93.toInt() else 0xFF6C6C70.toInt()
     val line = if (dark) 0xFF38383A.toInt() else 0xFFE0E0E6.toInt()
     val chip = if (dark) 0xFF2C2C2E.toInt() else 0xFFE9E9EF.toInt()
-    val accent = 0xFF0A84FF.toInt()
     val good = 0xFF30D158.toInt()
     val warn = 0xFFFF9F0A.toInt()
     val bad = 0xFFFF453A.toInt()
@@ -42,7 +41,7 @@ class Pal(val dark: Boolean) {
 class ThemeTile(
     ctx: Context, private val pal: Pal, private val name: String,
     private val bg1: Int, private val bg2: Int, private val accent: Int, private val textColor: Int,
-    var chosen: Boolean, private val custom: Boolean
+    var selected: Boolean, private val custom: Boolean
 ) : View(ctx) {
     private val d = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -82,14 +81,14 @@ class ThemeTile(
             c.drawRoundRect(r, 1.5f * d, 1.5f * d, p)
         }
         // name
-        p.color = if (chosen) pal.accent else pal.sub
+        p.color = if (selected) pal.accent else pal.sub
         p.textAlign = Paint.Align.CENTER
         p.textSize = 11f * d
-        p.typeface = if (chosen) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        p.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         c.drawText(name, w / 2f, h - 5f * d, p)
         p.textAlign = Paint.Align.LEFT
         // selection ring
-        if (chosen) {
+        if (selected) {
             p.style = Paint.Style.STROKE
             p.strokeWidth = 2.5f * d
             p.color = pal.accent
@@ -107,9 +106,16 @@ class ThemeTile(
 class Ui(val act: Activity, val prefs: SharedPreferences, val onChange: () -> Unit) {
 
     val d = act.resources.displayMetrics.density
-    val pal = Pal(
-        (act.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    )
+    val pal: Pal = run {
+        val sysDark = (act.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dark = when (prefs.getInt("app_mode", 0)) {
+            1 -> false
+            2 -> true
+            else -> sysDark
+        }
+        val acc = prefs.getInt("app_acc", 0)
+        Pal(dark, if (acc == 0) 0xFF0A84FF.toInt() else acc or 0xFF000000.toInt())
+    }
     val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     private val NOSEP = "nosep"
@@ -171,12 +177,12 @@ class Ui(val act: Activity, val prefs: SharedPreferences, val onChange: () -> Un
         if (title != null) header(parent, title)
         val c = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(pal.card, 18f)
+            background = rounded(pal.card, 22f, if (pal.dark) 0xFF2A2A2D.toInt() else 0x0F000000, 1)
         }
         parent.addView(c, lp(MATCH, WRAP).apply {
             leftMargin = dp(16)
             rightMargin = dp(16)
-            bottomMargin = dp(4)
+            bottomMargin = dp(6)
         })
         return c
     }

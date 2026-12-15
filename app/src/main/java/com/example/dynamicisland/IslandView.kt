@@ -88,6 +88,15 @@ class IslandView(ctx: Context) : View(ctx) {
         if (style.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 
+    private var waveAnim: ValueAnimator? = null
+    private var wash: LinearGradient? = null
+    private var washCol = 0
+
+    override fun onDetachedFromWindow() {
+        waveAnim?.cancel()
+        super.onDetachedFromWindow()
+    }
+
     private val reduce: Boolean
         get() = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
@@ -191,14 +200,101 @@ class IslandView(ctx: Context) : View(ctx) {
     private fun expW(): Float =
         max(200f * d, (screenW - 16f * d - 2f * flare - 2f * padX) * style.eWPct / 100f) + 2f * flare
 
-    private fun expH(i: Item): Float {
-        var h = 80f
-        if (i.detail.isNotEmpty()) h += 18f
-        if (i.kind == Kind.MEDIA && i.playing && !style.eco) h += 22f
-        if (i.progress >= 0f || i.progressFn != null) h += if (i.durationMs > 0) 42f else 28f
-        if (i.buttons.isNotEmpty()) h += 54f
-        return h * d * style.eHPct / 100f
+    /**
+     * Vertical layout of the opened island. The height slider never crops content: below 100 % the spacing
+     * tightens (down to about 70 %), above 100 % the extra room is shared top and bottom.
+     */
+    private class XM {
+        var pad = 0f
+        var s = 0f
+        var tx = 0f
+        var titleLH = 0f
+        var subLH = 0f
+        var subLines: List<String> = emptyList()
+        var headH = 0f
+        var detailH = 0f
+        var waveH = 0f
+        var progH = 0f
+        var timeH = 0f
+        var btnGap = 0f
+        var btnH = 0f
+        var total = 0f
     }
+
+    private val xm = XM()
+    private var xmKey = 0L
+
+    private fun dens(): Float =
+        if (style.eHPct >= 100f) 1f else 0.72f + 0.28f * ((style.eHPct - 70f) / 30f).coerceIn(0f, 1f)
+
+    private fun wrap(text: String, size: Float, width: Float, maxLines: Int): List<String> {
+        tp.typeface = Typeface.DEFAULT
+        tp.textSize = size
+        val out = ArrayList<String>(maxLines)
+        var rest = text.replace('\n', ' ').trim()
+        if (rest.isEmpty()) return out
+        if (width < 24f * d) {
+            out.add(TextUtils.ellipsize(rest, tp, width.coerceAtLeast(0f), TextUtils.TruncateAt.END).toString())
+            return out
+        }
+        while (rest.isNotEmpty() && out.size < maxLines) {
+            val n = tp.breakText(rest, true, width, null)
+            if (n >= rest.length) {
+                out.add(rest)
+                break
+            }
+            if (out.size == maxLines - 1) {
+                out.add(TextUtils.ellipsize(rest, tp, width, TextUtils.TruncateAt.END).toString())
+                break
+            }
+            var cut = rest.lastIndexOf(' ', n)
+            if (cut <= 0) cut = n.coerceAtLeast(1)
+            out.add(rest.substring(0, cut).trim())
+            rest = rest.substring(cut).trim()
+        }
+        return out
+    }
+
+    private fun metrics(i: Item, w: Float): XM {
+        var k = i.subtitle.hashCode().toLong()
+        k = k * 31 + i.kind.ordinal
+        k = k * 31 + (if (i.detail.isNotEmpty()) 1 else 0)
+        k = k * 31 + (if (i.playing) 1 else 0)
+        k = k * 31 + (if (style.eco || !style.waveOn) 1 else 0)
+        k = k * 31 + i.buttons.size
+        k = k * 31 + (if (i.progress >= 0f || i.progressFn != null) 1 else 0)
+        k = k * 31 + (if (i.durationMs > 0) 1 else 0)
+        k = k * 31 + (if (i.badge > 1) 1 else 0)
+        k = k * 31 + w.toInt()
+        k = k * 31 + style.textPct.toInt()
+        k = k * 31 + style.iconPct.toInt()
+        k = k * 31 + style.eHPct.toInt()
+        k = k * 31 + (resources.configuration.fontScale * 100f).toInt()
+        if (k == xmKey && xm.total > 0f) return xm
+        xmKey = k
+
+        val m = xm
+        val dn = dens()
+        m.pad = (10f + 6f * (dn - 0.72f) / 0.28f) * d
+        m.s = (48f * d * style.iconPct / 100f).coerceIn(32f * d, 64f * d)
+        m.tx = m.pad + m.s + 12f * d
+        m.titleLH = 20f * sp
+        m.subLH = 17f * sp
+        val lines = if (i.kind == Kind.NOTIF || i.kind == Kind.CLIPBOARD) 3 else 1
+        m.subLines = wrap(i.subtitle, 13f * sp, w - m.tx - m.pad, lines)
+        m.headH = max(m.s, m.titleLH + m.subLines.size * m.subLH)
+        m.detailH = if (i.detail.isNotEmpty()) 4f * d * dn + 16f * sp else 0f
+        m.waveH = if (i.kind == Kind.MEDIA && i.playing && !style.eco && style.waveOn) 24f * d else 0f
+        val hasProg = i.progress >= 0f || i.progressFn != null
+        m.progH = if (hasProg) 10f * d * dn + 4f * d else 0f
+        m.timeH = if (hasProg && i.durationMs > 0) 6f * d * dn + 13f * sp else 0f
+        m.btnGap = if (i.buttons.isNotEmpty()) 10f * d * dn else 0f
+        m.btnH = if (i.buttons.isNotEmpty()) 44f * d * (0.82f + 0.18f * dn) else 0f
+        m.total = m.pad + m.headH + m.detailH + m.waveH + m.progH + m.timeH + m.btnGap + m.btnH + m.pad
+        return m
+    }
+
+    private fun expH(i: Item): Float = metrics(i, expW() - 2f * flare).total * max(1f, style.eHPct / 100f)
 
     private fun tw(): Float = item?.let { if (expanded) expW() else compactW(it) } ?: 0f
     private fun th(): Float = item?.let { if (expanded) expH(it) else compactH(it) } ?: 0f
@@ -223,10 +319,19 @@ class IslandView(ctx: Context) : View(ctx) {
         }
     }
 
+    /** A gentle wave: swings past the target a few times, each swing smaller than the last. */
+    private class Wave : TimeInterpolator {
+        override fun getInterpolation(t: Float): Float {
+            if (t <= 0f || t >= 1f) return t
+            return (1.0 - Math.exp(-5.0 * t) * Math.cos(9.0 * t)).toFloat()
+        }
+    }
+
     private fun interp(): TimeInterpolator = when (style.animStyle) {
         1 -> PathInterpolator(0.2f, 0f, 0f, 1f)
         2 -> LinearInterpolator()
         3 -> Elastic()
+        4 -> Wave()
         else -> OvershootInterpolator(0.9f)
     }
 
@@ -239,6 +344,25 @@ class IslandView(ctx: Context) : View(ctx) {
         if (style.animStyle == 2) {
             alpha = 0.35f
             animate().alpha(1f).setDuration(220L).start()
+        } else if (style.animStyle == 4 && style.pulse) {
+            // Wave: it squashes wide and flat, then ripples back to normal.
+            waveAnim?.cancel()
+            val va = ValueAnimator.ofFloat(0f, 1f)
+            va.duration = 520L
+            va.addUpdateListener {
+                val t = it.animatedValue as Float
+                val sw = (Math.exp(-5.0 * t) * Math.sin(14.0 * t)).toFloat() * 0.07f
+                scaleX = 1f + sw
+                scaleY = 1f - sw * 0.8f
+            }
+            va.addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) {
+                    scaleX = 1f
+                    scaleY = 1f
+                }
+            })
+            waveAnim = va
+            va.start()
         } else if (style.pulse) {
             scaleX = 0.93f
             scaleY = 0.93f
@@ -361,12 +485,14 @@ class IslandView(ctx: Context) : View(ctx) {
     private var pressed = false
     private var consumed = false
     private var lastTap = 0L
+    private var pressedBtn: Btn? = null
 
     private val singleTap = Runnable { onGesture?.invoke(G.TAP) }
 
     private val longRun = Runnable {
         if (pressed && !consumed) {
             consumed = true
+            clearBtn()
             setPress(false)
             removeCallbacks(singleTap)
             if (style.haptic) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -386,7 +512,24 @@ class IslandView(ctx: Context) : View(ctx) {
             .start()
     }
 
+    private fun clearBtn() {
+        if (pressedBtn != null) {
+            pressedBtn = null
+            invalidate()
+        }
+    }
+
+    private fun buttonAt(rawX: Float, rawY: Float): Btn? {
+        val cx = rawX - ox() - flare
+        val tol = 6f * d
+        return hits.firstOrNull {
+            cx >= it.first.left - tol && cx <= it.first.right + tol &&
+                    rawY >= it.first.top - tol && rawY <= it.first.bottom + tol
+        }?.second
+    }
+
     private fun finishGesture() {
+        clearBtn()
         consumed = true
         removeCallbacks(longRun)
         setPress(false)
@@ -408,7 +551,8 @@ class IslandView(ctx: Context) : View(ctx) {
                 downRawY = e.rawY
                 pressed = true
                 consumed = false
-                setPress(true)
+                pressedBtn = if (expanded) buttonAt(e.x, e.y) else null
+                if (pressedBtn != null) invalidate() else setPress(true)
                 postDelayed(longRun, 420L)
                 return true
             }
@@ -435,6 +579,7 @@ class IslandView(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longRun)
+                clearBtn()
                 val wasPressed = pressed
                 pressed = false
                 setPress(false)
@@ -452,6 +597,7 @@ class IslandView(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longRun)
+                clearBtn()
                 pressed = false
                 setPress(false)
                 if (dragging) {
@@ -591,24 +737,47 @@ class IslandView(ctx: Context) : View(ctx) {
             c.drawPath(path, p)
             c.restore()
             p.style = Paint.Style.FILL
+        } else if (t > 0.05f) {
+            // hairline highlight, so the island has a soft glass edge
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2f * d
+            p.color = alphaOf(th.text, 0.10f * t)
+            c.save()
+            c.clipPath(path)
+            c.drawPath(path, p)
+            c.restore()
+            p.style = Paint.Style.FILL
         }
 
         val bw = w - 2f * f
         c.save()
         c.clipPath(path)
+        if (t > 0.3f && i.kind != Kind.MEDIA && i.kind != Kind.IDLE) {
+            // a soft glow of the activity's colour at the top of the opened card
+            val ac = accentFor(i)
+            if (wash == null || washCol != ac) {
+                wash = LinearGradient(0f, 0f, 0f, 110f * d, alphaOf(ac, 0.22f), alphaOf(ac, 0f), Shader.TileMode.CLAMP)
+                washCol = ac
+            }
+            p.shader = wash
+            p.alpha = (255 * ((t - 0.3f) / 0.7f).coerceIn(0f, 1f)).toInt()
+            c.drawRect(0f, 0f, w, min(h, 110f * d), p)
+            p.shader = null
+            p.alpha = 255
+        }
         c.translate(f, 0f)
         val ca = (1f - t * 2.2f).coerceIn(0f, 1f)
         if (ca > 0f) drawCompact(c, i, bw, h, ca)
         val ea = ((t - 0.45f) / 0.55f).coerceIn(0f, 1f)
         // Album artwork as a soft background while the music card is open.
         val art = i.icon
-        if (ea > 0f && i.kind == Kind.MEDIA && art != null) {
+        if (ea > 0f && i.kind == Kind.MEDIA && art != null && style.artBg) {
             r2.set(0f, 0f, bw, h)
             p.alpha = (255 * 0.22f * ea).toInt()
             c.drawBitmap(art, null, r2, p)
             p.alpha = 255
         }
-        if (ea > 0f) drawExpanded(c, i, bw, ea) else hits.clear()
+        if (ea > 0f) drawExpanded(c, i, ea) else hits.clear()
         c.restore()
 
         if (bubT > 0.02f && secondary != null) drawBubble(c, i)
@@ -698,7 +867,7 @@ class IslandView(ctx: Context) : View(ctx) {
         val fm = tp.fontMetrics
         c.drawText(label, tx, h / 2f - (fm.ascent + fm.descent) / 2f, tp)
 
-        if (eq && !style.eco) {
+        if (eq && !style.eco && style.waveOn) {
             val bw = 3.5f * d
             var x = w - pad - 18f * d
             p.color = alphaOf(accentOf(Kind.MEDIA), a)
@@ -727,61 +896,70 @@ class IslandView(ctx: Context) : View(ctx) {
         tp.textAlign = Paint.Align.LEFT
     }
 
-    private fun drawExpanded(c: Canvas, i: Item, w: Float, a: Float) {
+    private fun drawExpanded(c: Canvas, i: Item, a: Float) {
         val th = style.theme
-        val pad = 16f * d
-        val s = (48f * d * style.iconPct / 100f).coerceIn(32f * d, 64f * d)
-        drawIcon(c, i, pad, pad + (48f * d - s) / 2f, s, a)
+        val w = expW() - 2f * flare
+        val m = metrics(i, w)
+        val dn = dens()
+        val off = ((expH(i) - m.total) / 2f).coerceAtLeast(0f)
+        val pad = m.pad
+        val y0 = off + pad
+
+        drawIcon(c, i, pad, y0 + (m.headH - m.s) / 2f, m.s, a)
 
         val badge = i.badge > 1
-        val tx = pad + s + 12f * d
-        val maxW = (w - tx - pad - (if (badge) 26f * d else 0f)).coerceAtLeast(0f)
+        val textH = m.titleLH + m.subLines.size * m.subLH
+        val top = y0 + (m.headH - textH) / 2f
         tp.textAlign = Paint.Align.LEFT
         tp.typeface = Typeface.DEFAULT_BOLD
         tp.textSize = 16f * sp
         tp.color = alphaOf(th.text, a)
-        c.drawText(TextUtils.ellipsize(i.title, tp, maxW, TextUtils.TruncateAt.END).toString(), tx, pad + 20f * d, tp)
-
-        if (i.subtitle.isNotEmpty()) {
+        val maxW = (w - m.tx - pad - (if (badge) 26f * d else 0f)).coerceAtLeast(0f)
+        c.drawText(TextUtils.ellipsize(i.title, tp, maxW, TextUtils.TruncateAt.END).toString(), m.tx, top + m.titleLH * 0.78f, tp)
+        if (m.subLines.isNotEmpty()) {
             tp.typeface = Typeface.DEFAULT
             tp.textSize = 13f * sp
             tp.color = alphaOf(th.sub, a)
-            c.drawText(
-                TextUtils.ellipsize(i.subtitle, tp, (w - tx - pad).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(),
-                tx, pad + 40f * d, tp
-            )
+            for (k in m.subLines.indices) {
+                c.drawText(m.subLines[k], m.tx, top + m.titleLH + k * m.subLH + m.subLH * 0.75f, tp)
+            }
         }
-        if (badge) drawBadge(c, i.badge, w - pad - 9f * d, pad + 12f * d, a)
+        if (badge) drawBadge(c, i.badge, w - pad - 9f * d, y0 + 12f * d, a)
 
-        var y = pad + 48f * d
-        if (i.detail.isNotEmpty()) {
+        var y = y0 + m.headH
+        if (m.detailH > 0f) {
             tp.typeface = Typeface.DEFAULT
             tp.textSize = 12f * sp
             tp.color = alphaOf(th.sub, a)
-            c.drawText(TextUtils.ellipsize(i.detail, tp, (w - 2f * pad).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(), pad, y + 12f * d, tp)
-            y += 18f * d
+            tp.textAlign = Paint.Align.LEFT
+            c.drawText(
+                TextUtils.ellipsize(i.detail, tp, (w - 2f * pad).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(),
+                pad, y + m.detailH - 4f * sp, tp
+            )
+            y += m.detailH
         }
 
         if (i.fx == 1 && !style.eco) drawRain(c, w, curH, a, accentFor(i))
 
-        if (i.kind == Kind.MEDIA && i.playing && !style.eco) {
+        if (m.waveH > 0f) {
             val now = SystemClock.uptimeMillis() / 180.0
             val n = ((w - 2f * pad) / (6f * d)).toInt().coerceAtLeast(1)
             p.color = alphaOf(accentFor(i), a * 0.85f)
+            val base = y + m.waveH - 4f * d
             for (k in 0 until n) {
                 val v = 0.5f + 0.5f * sin(now + k * 0.55).toFloat() * (0.6f + 0.4f * sin(now * 0.7 + k * 1.3).toFloat())
                 val bh = (3f + 15f * v.coerceIn(0f, 1f)) * d
                 val bx = pad + k * 6f * d
-                r2.set(bx, y + 18f * d - bh, bx + 3.5f * d, y + 18f * d)
+                r2.set(bx, base - bh, bx + 3.5f * d, base)
                 c.drawRoundRect(r2, 1.7f * d, 1.7f * d, p)
             }
-            y += 22f * d
+            y += m.waveH
             if (a > 0.99f) postInvalidateDelayed(90)
         }
 
-        if (i.progress >= 0f || i.progressFn != null) {
+        if (m.progH > 0f) {
             val frac = (i.progressFn?.invoke() ?: i.progress).coerceIn(0f, 1f)
-            val by = y + 14f * d
+            val by = y + 10f * d * dn
             r2.set(pad, by, w - pad, by + 4f * d)
             p.color = alphaOf(th.track, a)
             c.drawRoundRect(r2, 2f * d, 2f * d, p)
@@ -792,63 +970,98 @@ class IslandView(ctx: Context) : View(ctx) {
             }
             p.color = alphaOf(fill, a)
             c.drawRoundRect(r2, 2f * d, 2f * d, p)
-            y += 28f * d
-            if (i.durationMs > 0) {
+            y += m.progH
+            if (m.timeH > 0f) {
                 tp.typeface = Typeface.DEFAULT
                 tp.textSize = 11f * sp
                 tp.color = alphaOf(th.sub, a)
+                val ty = y + m.timeH - 2f * sp
                 tp.textAlign = Paint.Align.LEFT
-                c.drawText(Parse.fmtDuration((frac * i.durationMs).toLong(), false), pad, y + 4f * d, tp)
+                c.drawText(Parse.fmtDuration((frac * i.durationMs).toLong(), false), pad, ty, tp)
                 tp.textAlign = Paint.Align.RIGHT
-                c.drawText(Parse.fmtDuration(i.durationMs, false), w - pad, y + 4f * d, tp)
+                c.drawText(Parse.fmtDuration(i.durationMs, false), w - pad, ty, tp)
                 tp.textAlign = Paint.Align.LEFT
-                y += 14f * d
+                y += m.timeH
             }
         }
 
         hits.clear()
-        if (i.buttons.isNotEmpty()) {
-            val top = y + 10f * d
-            val bh = 44f * d
-            val gap = 10f * d
-            val n = i.buttons.size
-            val bw = (w - 2f * pad - gap * (n - 1)) / n
-            i.buttons.forEachIndexed { k, b ->
-                val l = pad + k * (bw + gap)
-                val rect = RectF(l, top, l + bw, top + bh)
-                p.color = alphaOf(if (b.color == 0) th.btn else b.color, a)
-                c.drawRoundRect(rect, bh / 2f, bh / 2f, p)
-                val fg = if (b.color == 0) th.text else Color.WHITE
-                if (b.iconId >= 0) {
-                    Icons.draw(c, b.iconId, rect.centerX(), rect.centerY(), 20f * d, alphaOf(fg, a))
-                } else if (b.icon != null) {
-                    val q = min(bh - 12f * d, bw - 8f * d)
-                    r2.set(rect.centerX() - q / 2f, rect.centerY() - q / 2f, rect.centerX() + q / 2f, rect.centerY() + q / 2f)
-                    c.save()
-                    path2.reset()
-                    path2.addRoundRect(r2, q * 0.25f, q * 0.25f, Path.Direction.CW)
-                    c.clipPath(path2)
-                    p.alpha = (255 * a).toInt()
-                    c.drawBitmap(b.icon, null, r2, p)
-                    p.alpha = 255
-                    c.restore()
-                } else if (b.glyph == Glyph.NONE) {
-                    tp.typeface = Typeface.DEFAULT_BOLD
-                    tp.textSize = 14f * sp
-                    tp.color = alphaOf(fg, a)
-                    tp.textAlign = Paint.Align.CENTER
-                    val fm = tp.fontMetrics
-                    val label = TextUtils.ellipsize(b.label, tp, bw - 16f * d, TextUtils.TruncateAt.END).toString()
-                    c.drawText(label, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, tp)
-                    tp.textAlign = Paint.Align.LEFT
-                } else {
-                    drawGlyph(c, b.glyph, rect.centerX(), rect.centerY(), 18f * d, alphaOf(fg, a))
-                }
-                hits.add(Pair(rect, b))
-            }
-        }
+        if (i.buttons.isNotEmpty()) drawButtons(c, i, w, y + m.btnGap, m.btnH, pad, a)
 
         if (a > 0.99f && i.progressFn != null) postInvalidateDelayed(1000)
+    }
+
+    /** Buttons share the row equally. A button shows its icon, and its label too when there is room. */
+    private fun drawButtons(c: Canvas, i: Item, w: Float, top: Float, bh: Float, pad: Float, a: Float) {
+        val th = style.theme
+        val n = i.buttons.size
+        val gap = (if (n >= 4) 6f else 10f) * d
+        val bw = (w - 2f * pad - gap * (n - 1)) / n
+        i.buttons.forEachIndexed { k, b ->
+            val l = pad + k * (bw + gap)
+            val rect = RectF(l, top, l + bw, top + bh)
+            val strong = b.color != 0
+            p.style = Paint.Style.FILL
+            p.color = alphaOf(if (strong) b.color else th.btn, a)
+            c.drawRoundRect(rect, bh / 2f, bh / 2f, p)
+            if (b === pressedBtn) {
+                p.color = alphaOf(Color.BLACK, 0.28f * a)
+                c.drawRoundRect(rect, bh / 2f, bh / 2f, p)
+            }
+            val fg = if (strong) Color.WHITE else th.text
+            val isz = min(20f * d, bh - 14f * d)
+            val showLabel = b.label.isNotBlank() && b.iconId >= 0 && bw >= 96f * d
+            if (b.iconId >= 0) {
+                if (showLabel) {
+                    tp.typeface = Typeface.DEFAULT_BOLD
+                    tp.textSize = 13f * sp
+                    val room = bw - isz - 6f * d - 20f * d
+                    val label = TextUtils.ellipsize(b.label, tp, room.coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+                    val tw = tp.measureText(label)
+                    val sx = rect.centerX() - (isz + 6f * d + tw) / 2f
+                    Icons.draw(c, b.iconId, sx + isz / 2f, rect.centerY(), isz, alphaOf(fg, a))
+                    tp.color = alphaOf(fg, a)
+                    tp.textAlign = Paint.Align.LEFT
+                    val fm = tp.fontMetrics
+                    c.drawText(label, sx + isz + 6f * d, rect.centerY() - (fm.ascent + fm.descent) / 2f, tp)
+                } else {
+                    Icons.draw(c, b.iconId, rect.centerX(), rect.centerY(), isz, alphaOf(fg, a))
+                }
+            } else if (b.icon != null) {
+                val q = min(bh - 12f * d, bw - 8f * d).coerceAtLeast(8f * d)
+                r2.set(rect.centerX() - q / 2f, rect.centerY() - q / 2f, rect.centerX() + q / 2f, rect.centerY() + q / 2f)
+                c.save()
+                path2.reset()
+                path2.addRoundRect(r2, q * 0.25f, q * 0.25f, Path.Direction.CW)
+                c.clipPath(path2)
+                p.alpha = (255 * a).toInt()
+                c.drawBitmap(b.icon, null, r2, p)
+                p.alpha = 255
+                c.restore()
+            } else if (b.glyph == Glyph.NONE) {
+                tp.typeface = Typeface.DEFAULT_BOLD
+                tp.color = alphaOf(fg, a)
+                tp.textAlign = Paint.Align.CENTER
+                val avail = (bw - 12f * d).coerceAtLeast(0f)
+                var ts = 14f * sp
+                tp.textSize = ts
+                if (tp.measureText(b.label) > avail) {
+                    ts = 12f * sp
+                    tp.textSize = ts
+                    if (tp.measureText(b.label) > avail) {
+                        ts = 10.5f * sp
+                        tp.textSize = ts
+                    }
+                }
+                val fm = tp.fontMetrics
+                val label = TextUtils.ellipsize(b.label, tp, avail, TextUtils.TruncateAt.END).toString()
+                c.drawText(label, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, tp)
+                tp.textAlign = Paint.Align.LEFT
+            } else {
+                drawGlyph(c, b.glyph, rect.centerX(), rect.centerY(), min(18f * d, bh - 16f * d), alphaOf(fg, a))
+            }
+            hits.add(Pair(rect, b))
+        }
     }
 
     private fun drawIcon(c: Canvas, i: Item, x: Float, y: Float, s: Float, a: Float) {

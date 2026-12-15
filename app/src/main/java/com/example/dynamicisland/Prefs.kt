@@ -116,7 +116,9 @@ class Style(
     val animStyle: Int,
     val pulse: Boolean,
     val eco: Boolean,
-    val gestures: IntArray
+    val gestures: IntArray,
+    val artBg: Boolean,
+    val waveOn: Boolean
 ) {
     companion object {
         fun load(ctx: Context): Style = from(Prefs.get(ctx))
@@ -188,7 +190,9 @@ class Style(
                 animStyle = p.getInt("ast", 0),
                 pulse = p.getBoolean("pulse", true),
                 eco = p.getBoolean("eco", false),
-                gestures = IntArray(G.KEYS.size) { k -> p.getInt(G.KEYS[k], defaultGesture(p, k)) }
+                gestures = IntArray(G.KEYS.size) { k -> p.getInt(G.KEYS[k], defaultGesture(p, k)) },
+                artBg = p.getBoolean("m_art", true),
+                waveOn = p.getBoolean("m_wave", true)
             )
         }
     }
